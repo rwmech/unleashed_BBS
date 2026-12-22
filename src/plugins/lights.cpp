@@ -81,6 +81,7 @@
 #include "../core/bbs_util.h"
 #include "../core/form.h"
 #include "../core/plugin.h"
+#include "../core/cfgwidth.h"
 #include "../core/sysconfig.h"
 #include "../platform/platform.h"
 
@@ -1226,6 +1227,8 @@ constexpr PluginSetting kSettings[] = {
     { "led15", "Pixel 15", PS_TEXT, 0, 0, 20 },
     { "led16", "Pixel 16", PS_TEXT, 0, 0, 20 },
 };
+static_assert(cfgw::fields(kSettings),
+              "a CONFIG label or note is wider than its column (cfgwidth.h)");
 constexpr size_t kSettingCount = sizeof(kSettings) / sizeof(kSettings[0]);
 
 // Which rows are the Pixels page's: the key "led" and a number. Counted

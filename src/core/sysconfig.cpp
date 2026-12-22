@@ -39,6 +39,7 @@
 #include "users.h"          // LAND_* and the landing names, kept in one place
 #include "silent.h"         // silent hours: the time rule, and told when the file is read
 #include "tzones.h"         // valid: a TZ string newlib can read (1.1.1)
+#include "theme.h"          // CONFIG theme's names and the live table (1.3.0)
 #include "../platform/platform.h"
 #include <cstdio>
 #include <cstdlib>
@@ -523,6 +524,28 @@ void keyValue(Ctx& c, const char* key, char* val) {
         if (v == LAND_DEFAULT) problem(c, "landing must be main, chat or forums", val);
         else g.landing = v;
     }
+    // The theme (1.3.0). A word the board does not know is a typo or a theme
+    // from a later firmware: a file keeps the one it had and says so, since
+    // a colour scheme is no reason to refuse the network and the passwords
+    // with it; CONFIG (c.bare) is told.
+    else if (!strcmp(key, "theme")) {
+        uint8_t t = theme::byKey(val);
+        if (t < theme::kThemes) g.theme = t;
+        else if (c.bare) problem(c, "theme must be unleashed, amber, green, c64, hotdog or custom", val);
+        else plat::log("cfg: line %d theme '%s' is not one this board has, using %s",
+                       c.lineNo, val, theme::key(g.theme));
+    }
+    else if (!strncmp(key, "theme_", 6)) {
+        uint8_t r = 0;
+        while (r < theme::kRoles && strcmp(key + 6, theme::roleKey(r))) ++r;
+        // A colour name colorByName knows; anything else the same way as a
+        // theme word above. The role names are theme.h's, the one list.
+        Color col = colorByName(val, static_cast<Color>(0xFF));
+        if (r >= theme::kRoles) plat::log("cfg: line %d unknown key '%s' ignored", c.lineNo, key);
+        else if (static_cast<uint8_t>(col) < 16) theme::setPick(g.themeCustom, r, static_cast<uint8_t>(col));
+        else if (c.bare) problem(c, "a colour: black, white, red, cyan ... ltgrey", val);
+        else plat::log("cfg: line %d %s '%s' is not a colour, kept", c.lineNo, key, val);
+    }
     else if (!strcmp(key, "call_minutes"))          { if (number(c, key, val, n)) g.callMinutes = static_cast<uint16_t>(n); }
     else if (!strcmp(key, "day_minutes"))           { if (number(c, key, val, n)) g.dayMinutes  = static_cast<uint16_t>(n); }
     else if (!strcmp(key, "backup_window_minutes")) { if (number(c, key, val, n)) g.backupMinutes = static_cast<uint16_t>(n); }
@@ -1006,6 +1029,7 @@ bool load() {
     char err[96];
     int problems = parseFile(path, g_cfg, err, sizeof(err));
     if (problems) plat::log("cfg: %d problem(s), first: %s", problems, err);
+    theme::set(g_cfg.theme, g_cfg.themeCustom);
     setenv("TZ", g_cfg.tz, 1);
     tzset();
     logSummary();
@@ -1019,6 +1043,9 @@ bool reload(char* err, size_t errLen) {
     g_scratch = SysConfig();
     if (parseFile(path, g_scratch, err, errLen)) return false;
     g_cfg = g_scratch;
+    // Live at once (1.3.0): the next colour any session sends is the new
+    // theme's, and the panel and the lights see the generation move.
+    theme::set(g_cfg.theme, g_cfg.themeCustom);
     setenv("TZ", g_cfg.tz, 1);
     tzset();
     logSummary();

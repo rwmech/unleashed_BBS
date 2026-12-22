@@ -43,6 +43,9 @@
 #include "space.h"             // the kept free-space figures (1.1.2)
 #include "../plugins/registry.h"
 #include "../platform/platform.h"
+#ifdef BBS_HOST
+#include "cfgwidth.h"           // every plugin's CONFIG rows against their columns (1.3.0)
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -419,6 +422,31 @@ bool readPath(uint8_t index, const char* file, char* out, size_t n) {
 // the registry, which is not a thing that should change behaviour.
 // ---------------------------------------------------------------------------
 void begin(Bbs& bbs, uint32_t mask) {
+#ifdef BBS_HOST
+    // Every plugin's CONFIG rows against the form's columns, once a run
+    // (1.3.0): the label 9 at 40 and 20 at 80, the note 38 and 78. Generic
+    // over the registry, so a row a plugin adds later, on a page a test never
+    // opens (a PS_PAGE sub-page), is still read. The tables a plugin of ours
+    // compiles are also static_asserted; this is the net under the rest.
+    // test_config_widths fails on any "form: CUT setting" line.
+    static bool widthsChecked = false;
+    if (!widthsChecked) {
+        widthsChecked = true;
+        for (uint8_t i = 0; i < count(); ++i) {
+            const Plugin* p = kPlugins[i];
+            for (uint8_t k = 0; p->settings && k < p->settingCount; ++k) {
+                const PluginSetting& r = p->settings[k];
+                if (!cfgw::row(r.label, r.wide, r.note, r.wideNote))
+                    plat::log("form: CUT setting %s.%s: label %u/%u, wide %u/%u, note %u/%u, wide note %u/%u",
+                              p->info.name, r.key ? r.key : "?",
+                              cfgw::cols(r.label), static_cast<unsigned>(Form::kLabelNarrow),
+                              cfgw::cols(r.wide), static_cast<unsigned>(Form::kLabelWide),
+                              cfgw::cols(r.note), static_cast<unsigned>(Form::kStatusNarrow),
+                              cfgw::cols(r.wideNote), static_cast<unsigned>(Form::kStatusWide));
+            }
+        }
+    }
+#endif
     cfgHold();                                            // the file once for all of them (1.1.2)
     for (uint8_t pass = 0; pass < 2; ++pass) {
     for (uint8_t i = 0; i < count(); ++i) {

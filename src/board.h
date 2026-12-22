@@ -219,7 +219,7 @@
 // the version is shown, as BBS_VERSION_SHOWN (config.h) puts it. The
 // reference board defines neither.
 #define BBS_BOARD_TAG         "S3"
-#define BBS_BOARD_VERSION     "1.1.9"
+#define BBS_BOARD_VERSION     "1.1.10"
 
 // SSH (1.1.2 core, S3 1.1.3): encrypted logins on the board's own port,
 // beside telnet (src/core/sshd.h). Ten from 1.2.2 (Rob: "we can also do
@@ -352,7 +352,7 @@
 #define BBS_BOARD_PLUGINS     1       // the panel
 
 #define BBS_BOARD_TAG         "WS43B"
-#define BBS_BOARD_VERSION     "1.0.7"
+#define BBS_BOARD_VERSION     "1.0.8"
 
 // PSRAM (sdkconfig.defaults.ws43b over the S3 layer): the panel's frame
 // buffer, and the program and its constants run from it (XIP), so a flash
@@ -554,7 +554,7 @@
 #define BBS_BOARD_PLUGINS     1       // the panel
 
 #define BBS_BOARD_TAG         "MF35"
-#define BBS_BOARD_VERSION     "1.1.7"     // ten SSH lines (1.2.2)
+#define BBS_BOARD_VERSION     "1.1.8"     // ten SSH lines (1.2.2)
 
 // SSH (1.1.2 core, MF35 1.1.0), as on the Waveshare S3: the shared port 6400
 // and ssh_port 6422, host keys in userdata/ssh. Ten from 1.2.2, and this
@@ -723,7 +723,7 @@
 #define BBS_BOARD_PLUGINS     1       // the panel
 
 #define BBS_BOARD_TAG         "MF35V2"
-#define BBS_BOARD_VERSION     "1.0.4"     // ten SSH lines (1.2.2)
+#define BBS_BOARD_VERSION     "1.0.5"     // ten SSH lines (1.2.2)
 
 // SSH as on the v1.0 and the Waveshare: the shared port 6400 and ssh_port
 // 6422. Ten from 1.2.2; 608 KB (ten at 48 KB plus the 128 KB kept back)
@@ -868,7 +868,7 @@
 #define BBS_BOARD_PLUGINS     1       // the camera
 
 #define BBS_BOARD_TAG         "FNCAM"
-#define BBS_BOARD_VERSION     "1.0.10"
+#define BBS_BOARD_VERSION     "1.0.11"
 
 // PSRAM (sdkconfig.defaults.fncam). Wi-Fi's and lwIP's buffers go there.
 // The internal reserve stays the WROOM's 40 KB until the bench's MEM says
@@ -1014,7 +1014,7 @@
 #define BBS_HAS_HAM           0
 
 #define BBS_BOARD_TAG         "ESPCAM"
-#define BBS_BOARD_VERSION     "1.0.7"
+#define BBS_BOARD_VERSION     "1.0.8"
 
 // PSRAM (sdkconfig.defaults.espcam). A build that lost the sdkconfig layer
 // would otherwise link quietly without it.
@@ -1133,7 +1133,7 @@
 // "WS2": Waveshare, 2 inch, beside the LCD-1.47's "S3" (which is older than
 // the rule) and the 4.3B's "WS43B". Shown as 1.1.2-hw.1 (WS2 1.0.2).
 #define BBS_BOARD_TAG         "WS2"
-#define BBS_BOARD_VERSION     "1.0.8"
+#define BBS_BOARD_VERSION     "1.0.9"
 
 // SSH as on the LCD-1.47: the same S3R8 and the same 8 MB of PSRAM, so the
 // same ten from 1.2.2 (608 KB). This board's camera wants PSRAM too, and the
@@ -1321,7 +1321,7 @@
 #define BBS_BOARD_PLUGINS     1       // the camera
 
 #define BBS_BOARD_TAG         "ETH"
-#define BBS_BOARD_VERSION     "1.0.8"
+#define BBS_BOARD_VERSION     "1.0.9"
 
 // PSRAM (sdkconfig.defaults.esp32s3: octal, as on the S3 stick). A build
 // that lost the layer would otherwise link quietly without it.
@@ -1481,7 +1481,7 @@
 // integration's own, and the lane's gradient), so that build took 1.0.4: a
 // version that does not identify a build is worse than none. 1.0.5 is the
 // ten SSH lines of 1.2.2.
-#define BBS_BOARD_VERSION     "1.0.5"
+#define BBS_BOARD_VERSION     "1.0.6"
 
 // SSH as on every S3 board: the shared port 6400 and ssh_port 6422. Ten
 // from 1.2.2: 608 KB (ten at 48 KB plus the 128 KB kept back) beside this

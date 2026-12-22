@@ -62,6 +62,7 @@
 #include "../core/claims.h"
 #include "../core/bbs_util.h"
 #include "../core/plugin.h"
+#include "../core/cfgwidth.h"
 #include "../core/clock.h"
 #include "../core/compose.h"
 #include "../core/codes.h"
@@ -3720,7 +3721,7 @@ const Command kCommands[] = {
 // that would pass the twelve rows a page has left, the rows become the
 // Topics button, which opens a page of all sixteen. The group is the table,
 // and the table is checked against kMaxForums, so they cannot drift apart.
-const PluginSetting kSettings[] = {
+constexpr PluginSetting kSettings[] = {
     { "topic",   "Topics",   PS_GROW, 0, 0, 0,  "All sixteen, one row each.", nullptr,
       "All forum topics", "More topics than this page holds: all sixteen, a row each, on their own page." },
     { "topic1",  "Topic 1",  PS_TEXT, 0, 0, 63, nullptr, nullptr, "Forum topic 1" },
@@ -3740,6 +3741,8 @@ const PluginSetting kSettings[] = {
     { "topic15", "Topic 15", PS_TEXT, 0, 0, 63, nullptr, nullptr, "Forum topic 15" },
     { "topic16", "Topic 16", PS_TEXT, 0, 0, 63, nullptr, nullptr, "Forum topic 16" },
 };
+static_assert(cfgw::fields(kSettings),
+              "a CONFIG label or note is wider than its column (cfgwidth.h)");
 static_assert(sizeof(kSettings) / sizeof(kSettings[0]) == 1u + kMaxForums,
               "one CONFIG row for every topic the plugin reads, and the Topics button");
 static_assert(kMaxForums <= Form::kMaxFields, "all the topics fit the Topics page");

@@ -150,7 +150,8 @@ enum class FormKind : uint8_t { None, Signup, Profile, Password, UserAdd, UserEd
 enum class ConfirmKind : uint8_t { Logoff, DeleteUser };
 
 // What happens once the caller has pressed a key at a pause.
-enum class AfterKey : uint8_t { Prompt, SignupForm, ScreenNext, KnowMore, ConfigClosed };
+enum class AfterKey : uint8_t { Prompt, SignupForm, ScreenNext, KnowMore, ConfigClosed,
+                                 ConfigBack };   // CONFIG theme's preview, back to the page (1.3.0)
 
 // Which menu a command appears in. HELP with no argument shows Main, the
 // handful people use all the time, and names the other menus.
@@ -1163,6 +1164,12 @@ private:
     // own, and saving or cancelling comes back to the row it came from.
     void configOpenPage(Session& s, uint8_t focus, uint32_t now);
     void configSubOpen(Session& s, uint8_t field, uint32_t now);
+    // CONFIG theme and CONFIG colours (1.3.0): a button on either page, the
+    // preview card, and the key after it, which puts the page back with its
+    // unsaved values still in it.
+    void configThemeButton(Session& s, uint8_t field, uint32_t now);
+    void themePreview(Session& s, uint8_t idx, const uint8_t* picks);
+    void configPreviewBack(Session& s, uint32_t now);
     bool configSubSave(Session& s, char* err, size_t errLen);
     void configSubBack(Session& s, Color c, const char* msg, uint32_t now);
     // A plugin's PS_PAGE button: its rows as a page of their own, whose

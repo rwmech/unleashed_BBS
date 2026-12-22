@@ -123,10 +123,12 @@
 #include "../core/clock.h"
 #include "../core/form.h"
 #include "../core/plugin.h"
+#include "../core/cfgwidth.h"
 #include "../core/silent.h"
 #include "../core/photos.h"    // callerSnaps: every camera's, for the recent list
 #include "../core/space.h"     // the card's kept figure, for a skin's meter
 #include "../core/sysconfig.h"
+#include "../core/theme.h"
 #include "../platform/platform.h"
 #ifdef BBS_HAS_CAMERA
 #include "camera.h"             // shooting(): the band's glyph
@@ -2140,7 +2142,7 @@ void bigName() {
     cutWords(c.boardName[0] ? c.boardName : BBS_NAME, g_big.name.w / kSmallW, buf, sizeof(buf));
     if (!changed(F_NAME, buf)) return;
     begin(F_NAME, kBar);
-    text(g_canvas, g_big.name.x, g_big.name.y, buf, kInk, kBar, false, g_big.name.w);
+    text(g_canvas, g_big.name.x, g_big.name.y, buf, kBarInk, kBar, false, g_big.name.w);
 }
 
 struct ById {
@@ -2505,6 +2507,58 @@ void photoAwake(uint32_t now) {
 // ---------------------------------------------------------------------------
 // Hooks
 // ---------------------------------------------------------------------------
+// applyTheme (1.3.0): the glass's colours from the board's theme. The
+// tokens are the inline variables in panel_gfx.h, shared with the skins and
+// the photo viewer. µnleashed is the values the panel always had, kept
+// exactly, faint, band and track included; any other theme takes each token
+// from the role that means the same thing and derives the three the roles do
+// not carry. Called at start and when theme::generation() moves.
+uint32_t g_themeGen = 0;
+
+void applyTheme() {
+    g_themeGen = theme::generation();
+    if (theme::active() == 0) {
+        kBg      = rgb(0x00, 0x00, 0x00);
+        kSurface = rgb(0x14, 0x14, 0x1B);
+        kRule    = rgb(0x2C, 0x2C, 0x38);
+        kInk     = rgb(0xC8, 0xC8, 0xC8);
+        kDim     = rgb(0x8A, 0x8A, 0x8A);
+        kFaint   = rgb(0x6A, 0x6A, 0x72);
+        kLive    = rgb(0x5D, 0xDC, 0x7A);
+        kWarm    = rgb(0xE0, 0xA9, 0x4E);
+        kDial    = rgb(0x7F, 0xD4, 0xFF);
+        kBusy    = rgb(0xEF, 0x8B, 0x5A);
+        kRisk    = rgb(0xE0, 0x6C, 0x6C);
+        kYellow  = rgb(0xFF, 0xD3, 0x5C);
+        kStruct  = rgb(0x4C, 0xE0, 0xE0);
+        kBar     = rgb(0x18, 0x2C, 0x78);
+        kBand    = rgb(0x0E, 0x1A, 0x48);
+        kTrack   = rgb(0x4C, 0x7F, 0x99);
+        kWhite   = rgb(0xFF, 0xFF, 0xFF);
+        kBarInk  = rgb(0xC8, 0xC8, 0xC8);
+        return;
+    }
+    auto r = [](uint8_t k) { return theme::role(k).rgb; };
+    kBg      = theme::panelBg();
+    kSurface = theme::panelOff();
+    kBar     = r(0);                                       // title
+    kStruct  = r(1);                                       // head
+    kRule    = r(2);
+    kInk     = r(3);                                       // body
+    kDim     = r(4);
+    kWhite   = r(5);                                       // value
+    kYellow  = r(6);                                       // key
+    kDial    = r(7);                                       // action
+    kLive    = r(10);                                      // up
+    kWarm    = r(11);
+    kRisk    = r(12);
+    kBusy    = r(13);
+    kBarInk  = theme::barInk();                            // readable on the bar, light or dark
+    kFaint   = mix(kDim, kBg, 1, 3);                       // a third of the way to the ground
+    kBand    = mix(kBar, kBg, 2, 5);                       // the header's second row, darker
+    kTrack   = mix(kDial, kBg, 2, 5);                      // the dot's rail, dial at 60%
+}
+
 bool start(Bbs& bbs) {
     (void)bbs;
     g_index = plugins::indexOf(kName);
@@ -2513,6 +2567,7 @@ bool start(Bbs& bbs) {
     defaults();
     plugins::forEachKey(g_index, readKey, nullptr);
     legacy();
+    applyTheme();
     g_up = false;
     g_lightOwed = false;
     loadReset();
@@ -2684,6 +2739,18 @@ void tick(uint32_t now) {
         g_asleep = false;                                  // silent ending is a wake
         g_wakeAt = now ? now : 1;
 #endif
+    }
+    if (theme::generation() != g_themeGen) {
+        // CONFIG theme saved (a core page restarts no plugin): new colours,
+        // and the whole glass in them. A photo on the glass keeps it; its
+        // hand-back draws everything again anyway.
+        applyTheme();
+        if (!g_photoOwned) {
+            redrawAll();
+            skin::redraw();
+            g_textAt = g_stripAt = 0;
+            oweLight();
+        }
     }
 #ifdef BBS_HAS_TOUCH
     touchTick(now);
@@ -3017,7 +3084,7 @@ constexpr PluginSetting kSettings[] = {
 #ifdef BBS_HAS_TOUCH
     { "sleep",     "Sleep min", PS_NUM,   0, 240, 3, "Dark after this long; a tap wakes it.", nullptr,
       "Sleep after, minutes",
-      "Minutes with no tap before the backlight goes off; 0 never. A tap or a ring wakes it." },
+      "Minutes untapped before the backlight goes off; 0 never. Tap or ring to wake." },
 #endif
     // Last, so no row the 4.3B's page had moves.
     // The skin (1.2.0): the card's skins for this glass, listed by skin.cpp's
@@ -3025,6 +3092,8 @@ constexpr PluginSetting kSettings[] = {
     { "skin",      "Skin",      PS_CYCLE, 0, 0,   skin::kNameMax, "status, or a folder in skins/ on SD.",
       skin::g_choices, "Panel skin", "status is the built-in layout; the rest are folders in skins/ on the SD card." },
 };
+static_assert(cfgw::fields(kSettings),
+              "a CONFIG label or note is wider than its column (cfgwidth.h)");
 constexpr size_t kSettingCount = sizeof(kSettings) / sizeof(kSettings[0]);
 static_assert(kCoreRows + kSettingCount <= Form::kMaxFields, "the panel page is full");
 
@@ -3099,6 +3168,8 @@ constexpr PluginSetting kSettings[] = {
     { "pin6_bl",   "Light pin", PS_PIN,  -1, BBS_GPIO_OUT_MAX, 2, "Backlight. -1 if it is always on.", nullptr,
       "Backlight GPIO" },
 };
+static_assert(cfgw::fields(kSettings),
+              "a CONFIG label or note is wider than its column (cfgwidth.h)");
 constexpr size_t kSettingCount = sizeof(kSettings) / sizeof(kSettings[0]);
 
 constexpr bool pinRow(const char* k) {

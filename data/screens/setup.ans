@@ -1,23 +1,23 @@
-@CLS@[1;37m                               YOU ARE THE SYSOP
-[0;34m  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
-[0;37m  Welcome, @USER@. This board is yours to run.
-[0;37m  A real BBS on a chip. This used to take a whole PC and a bank of modems.
+@CLS@@VALUE@                               YOU ARE THE SYSOP
+@RULE@  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
+@BODY@  Welcome, @USER@. This board is yours to run.
+@BODY@  A real BBS on a chip. This used to take a whole PC and a bank of modems.
 
-[1;36m  FIRST, THE PASSWORDS
-[0;37m  You got in with the default password, and anybody can read that one on the
-[0;37m  install page. So the first job is your own: the next screen is the staff
-[0;37m  passwords form.
+@HEAD@  FIRST, THE PASSWORDS
+@BODY@  You got in with the default password, and anybody can read that one on the
+@BODY@  install page. So the first job is your own: the next screen is the staff
+@BODY@  passwords form.
 
-[0;32m      ù [1;32mUp[0;37m and [1;32mDown[0;37m move between fields. [1;32mF1[0;37m saves. [1;32mESC[0;37m leaves without saving.
-[0;32m      ù [0;37mThe Sysop row's stars are the published default: change it now. Type
-[0;37m        your own straight over them, no need to delete them first.
-[0;32m      ù [0;37mCo-sysop 1 and 2: leave them blank unless you want helpers. A blank
-[0;37m        level is one nobody can use.
+@GREEN@      ù @UP@Up@BODY@ and @UP@Down@BODY@ move between fields. @UP@F1@BODY@ saves. @UP@ESC@BODY@ leaves without saving.
+@GREEN@      ù @BODY@The Sysop row's stars are the published default: change it now. Type
+@BODY@        your own straight over them, no need to delete them first.
+@GREEN@      ù @BODY@Co-sysop 1 and 2: leave them blank unless you want helpers. A blank
+@BODY@        level is one nobody can use.
 
-[1;36m  CLOSED UNTIL YOU OPEN IT
-[0;37m  Callers get a closed sign until you open the board: [1;32mCONFIG board[0;37m, then
-[0;37m  Stop taking calls, set to no. Do that after the passwords and settings.
+@HEAD@  CLOSED UNTIL YOU OPEN IT
+@BODY@  Callers get a closed sign until you open the board: @UP@CONFIG board@BODY@, then
+@BODY@  Stop taking calls, set to no. Do that after the passwords and settings.
 
-[1;36m  WHAT HAPPENS NEXT
-[0;37m  The passwords form, then a short tour of the rest of the settings.
-[0m
+@HEAD@  WHAT HAPPENS NEXT
+@BODY@  The passwords form, then a short tour of the rest of the settings.
+@BODY@

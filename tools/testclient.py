@@ -174,6 +174,7 @@ def ansi_color(fg, bold=False, reverse=False):
     out = "\x1b[0;%d" % fg
     if bold:
         out += ";1"
+    out += ";40"            # 1.3.0: every colour paints the theme's ground, black by default
     if reverse:
         out += ";7"
     return (out + "m").encode()
@@ -986,10 +987,9 @@ def test_ansi():
     ok = check("detected ANSI-UTF8", c.wait_for(b"ANSI-UTF8 DETECTED", 5))
     ok &= check("telnet negotiation sent", c.wait_for(b"\xff\xfb\x01", 2))
     ok &= check("welcome art streamed (UTF-8 block)", c.wait_for("█".encode(), 8))
-    # The screen's own bytes, not Term::color: welcome.ans is ANSI art and
-    # carries its escapes literally, so this one does not follow the
-    # terminal layer's encoding.
-    ok &= check("@NODE@ expanded", c.wait_for(b"Node \x1b[1;33m", 2))
+    # Since 1.3.0 the screen names a role (@KEY@) and the board draws it,
+    # so this is Term::color's encoding in the default theme.
+    ok &= check("@NODE@ expanded", c.wait_for(b"Node " + ansi_color(33, bold=True), 2))
     ok &= check("@BBS@ shows a real micro sign", c.wait_for("µnleashed BBS".encode(), 3))
     ok &= check("handle prompt", c.wait_for(b"Enter your handle", 8))
     c.buf.clear()
@@ -22264,7 +22264,7 @@ def test_ssh_login():
                 c.wait_for(b"securely encrypted", 10) and
                 (b"onnection is securely encrypted" in plain(c.buf)
                  or b"Connection securely encrypted" in plain(c.buf)))
-    ok &= check("\"securely encrypted\" in bold yellow", b"33;1msecurely encrypted" in c.buf)
+    ok &= check("\"securely encrypted\" in bold yellow", ansi_color(33, bold=True) + b"securely encrypted" in c.buf)
     ok &= check("never \"not securely\"", b"not securely" not in plain(c.buf))
     ok &= check("signed in by the SSH password", c.wait_for(b"Signed in over SSH as", 15)
                 and b"SshRob" in plain(c.buf))
@@ -23405,6 +23405,183 @@ def test_line_numbers():
     return ok
 
 
+def _cfg_page_names(s):
+    """The CONFIG page list's names, core and plugin, read off the list at
+    either width: one column at 40, two from 80 (1.3.0), so each half of a
+    wide row is parsed on its own."""
+    s.buf.clear()
+    s.send(b"config\r")
+    read_list(s)
+    names = []
+    for r in render_lines(s.buf, cols=80):
+        for part in (r[:40], r[40:]):
+            m = re.match(r"^[ \-!]([a-z0-9]+)\s+\S", part)
+            if m and m.group(1) not in names:
+                names.append(m.group(1))
+    return names
+
+
+def test_config_widths():
+    """No CONFIG label or note is cut by its column, at 40 or at 80 (1.3.0).
+
+    Form::labelWidth is 9 at 40 and 20 at 80, Form::statusW 38 and 78, and
+    drawField and the status line both CUT to them rather than wrap, so a
+    label one character too long draws as a finished-looking word ("Ask
+    router to forwar", 1.2.2) and nothing complains. Three have shipped. The
+    tables are checked at compile time (core/cfgwidth.h); this walks every
+    page, the plugins' and CONFIG colours' included, at both widths, and
+    reads the host's own audit in Form::begin, which also sees the rows built
+    at run time (the sats, a PS_GROW group, a note chosen as the page opens).
+
+    Non-vacuous by construction: it counts the pages that actually drew a
+    form and insists on most of the list, because a walk that opened nothing
+    would find nothing cut.
+
+    Proved by putting a 10 character label back in chat's table with its
+    static_assert taken out: this test failed on that line, and the build
+    with the assert in refused to compile.
+    """
+    print("CONFIG: every label and note fits its column, at 40 and 80")
+    if not PASSWORD or HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    before = len(host_log())
+    ok = True
+    for width in (80, 40):
+        c = Caller(ansi=True)
+        if width == 40:
+            c.send(NAWS40)
+        c.wait_for(b"Enter your handle", 10)
+        login(c, "CfgWidth%d" % width)
+        c.send(f"bye {PASSWORD}\r".encode())
+        c.wait_for(b"Sysop", 5)
+        c.pump(0.4)
+        names = _cfg_page_names(c)
+        if "colours" not in names:
+            names.append("colours")                       # unlisted, reached from CONFIG theme
+        drew = 0
+        for n in names:
+            c.buf.clear()
+            c.send(f"config {n}\r".encode())
+            got = wait_any(c, [b"F1", b"left arrow", b"Unknown", b"not a page"], 4)
+            c.pump(0.4)
+            if got in (0, 1):
+                drew += 1
+            cfg_cancel(c)
+        print("    %d columns: %d pages, %d drew a form" % (width, len(names), drew))
+        ok &= check("%d columns: the walk opened the pages it listed" % width,
+                    len(names) >= 10 and drew >= len(names) - 2)
+        c.close()
+    log = host_log()
+    cut = [l for l in log[before:].splitlines() if "form: CUT" in l]
+    # And every plugin's table as the board started, read generically by
+    # plugins::begin, so a row on a sub-page this walk never opens, or one a
+    # later plugin adds, is still checked (1.3.0).
+    cut += [l for l in log[:before].splitlines() if "form: CUT setting" in l]
+    for l in cut[:8]:
+        print("    " + l.strip())
+    ok &= check("no label or note was cut", not cut)
+    return ok
+
+
+def _theme_set(c, number):
+    """CONFIG theme in plain ASCII: pick by number, Enter past the rest."""
+    c.buf.clear()
+    c.send(b"config theme\r")
+    wait_label(c, b"Theme", 5)
+    c.pump(0.3)
+    c.send(number + b"\r")
+    for _ in range(8):
+        c.pump(0.4)
+        if b"Save (Y/n)?" in c.buf:
+            break
+        c.send(b"\r")
+    c.buf.clear()
+    c.send(b"y")
+    return wait_any(c, [b"Saved and live", b"Nothing changed", b"Saved", b"Not one of"], 6)
+
+
+def test_config_theme():
+    """CONFIG theme saves, goes live, and the ANSI stream follows (1.3.0).
+
+    The escape stream itself is what is read, because a theme is nothing but
+    escapes: C64 blue paints background 44 on every SGR, the default paints
+    40 (Rob: the default paints black), every SGR leads with 0, and SGR 27,
+    which ANSI.SYS and SyncTERM ignore, is never sent. A new feature, so
+    this is coverage: on the parent CONFIG theme is not a page at all.
+    """
+    print("CONFIG theme: saved, live, and in the escape stream")
+    if not PASSWORD or HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    a = ascii_sysop("CfgTheme")
+    ok = check("C64 blue saves", _theme_set(a, b"4") in (0, 2))
+    ok &= check("as theme = c64", (cfg_line("theme") or "").replace(" ", "").endswith("=c64"))
+
+    def stream():
+        c = ansi_login("ThemeLook")
+        c.buf.clear()
+        c.send(b"who\r")
+        read_list(c)
+        raw = bytes(c.buf)
+        c.close()
+        return raw
+
+    raw = stream()
+    sgr = re.findall(rb"\x1b\[([0-9;]*)m", raw)
+    ok &= check("C64 blue: SGRs were sent", len(sgr) >= 3)
+    ok &= check("C64 blue: the SGRs paint background 44, never 40",
+                any(b"44" in x.split(b";") for x in sgr) and
+                not any(b"40" in x.split(b";") for x in sgr))
+    ok &= check("C64 blue: no SGR 27", b"\x1b[27m" not in raw)
+    ok &= check("C64 blue: a colour SGR starts from 0",
+                all(x.startswith(b"0;") for x in sgr if b"44" in x.split(b";")))
+
+    ok &= check("back to unleashed saves", _theme_set(a, b"1") in (0, 2))
+    ok &= check("as theme = unleashed",
+                (cfg_line("theme") or "").replace(" ", "").endswith("=unleashed"))
+    raw = stream()
+    sgr = re.findall(rb"\x1b\[([0-9;]*)m", raw)
+    ok &= check("unleashed: the default paints black (40)",
+                any(b"40" in x.split(b";") for x in sgr) and
+                not any(b"44" in x.split(b";") for x in sgr))
+    ok &= check("unleashed: no SGR 27", b"\x1b[27m" not in raw)
+    a.close()
+    return ok
+
+
+def test_config_colours_fits():
+    """CONFIG colours redraws inside the output room a key needs (1.3.0).
+
+    A key is handled only with BBS_RX_ROOM free in the caller's 3 KB
+    timeline, so a form whose full redraw is bigger than that can lose part
+    of itself to a caller typing ahead (the 1.1.0 PETSCII bug, the reason
+    the room is 2,600). Every ANSI colour paints its background since 1.3.0,
+    three bytes a change, and CONFIG colours is a 16 row form at 80, the
+    largest kind (2,476 bytes measured before themes). Found by the code
+    review as a question; this is the measurement that answers it.
+    """
+    print("CONFIG colours: a full draw fits the room a key needs")
+    if not PASSWORD or HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    room = config_num("BBS_RX_ROOM", 2600)
+    s = ansi_login("CfgColFit")
+    s.send(f"bye {PASSWORD}\r".encode())
+    s.wait_for(b"Sysop", 5)
+    s.pump(0.4)
+    s.buf.clear()
+    s.send(b"config colours\r")
+    s.wait_for(b"left arrow", 5)
+    s.pump(1.0)
+    n = len(s.buf)
+    print("    full draw %d bytes, room %d" % (n, room))
+    ok = check("the full draw is under BBS_RX_ROOM", 1000 < n < room)
+    cfg_cancel(s)
+    s.close()
+    return ok
+
+
 def test_config_plugin_state():
     """CONFIG's page list says which plugins are running (1.2.2).
 
@@ -23446,9 +23623,10 @@ def test_config_plugin_state():
     # the name column always had in front of it, so no row got wider.
     seen = {}
     for r in rows:
-        m = re.match(r"^([ \-!])([a-z0-9]+)\s+plugin:", r)
-        if m:
-            seen[m.group(2)] = m.group(1)
+        for part in (r, r[40:]):                     # two columns from 80 (1.3.0)
+            m = re.match(r"^([ \-!])([a-z0-9]+)\s+plugin:", part)
+            if m:
+                seen[m.group(2)] = m.group(1)
     marks = {v for v in seen.values() if v != " "}
     print("    marks:", " ".join(sorted("%s%s" % (v, k) for k, v in seen.items())))
     ok = check("chat is running, so it carries no mark", seen.get("chat") == " ")
@@ -24200,7 +24378,7 @@ ORDER_NAMES = [
     "test_long_help",
     "test_info_pages",
     "test_mail", "test_prompt_survives_notice", "test_menus", "test_sysinfo", "test_calls_one_screen", "test_signs_name_board", "test_hardware",
-    "test_config", "test_config_plugin_state",
+    "test_config", "test_config_plugin_state", "test_config_widths", "test_config_theme", "test_config_colours_fits",
     # The dashboard (1.1.0). test_dash_pick kicks its own caller and nobody
     # else's; test_dash_waiting leaves mail only for its own sysop account.
     "test_dash_frame", "test_dash_pick", "test_dash_narrow", "test_dash_wide", "test_dash_all",
@@ -25808,8 +25986,10 @@ def test_forms_wide():
     s.send(b"config\r")
     read_list(s)
     rows = [ln for ln in render_lines(s.buf) if "landing" in ln]
-    ok &= check("the page list is indented under its title, and not clipped at 80",
-                bool(rows) and rows[0].startswith(" board ") and rows[0].rstrip().endswith("landing, silent"))
+    # Two columns from 80 (1.3.0): the core pages' cell is 40 wide, so its
+    # description is cut at a word inside it rather than left to wrap.
+    ok &= check("the page list is indented under its title, and its cell cut at a word at 80",
+                bool(rows) and rows[0].startswith(" board ") and rows[0][:40].rstrip().endswith("landing"))
     s.close()
 
     # The sign-up form: its Profile is two rows of 74, so the form ends two

@@ -63,6 +63,7 @@
  */
 
 #include "../core/plugin.h"
+#include "../core/cfgwidth.h"
 #include "../core/bbs.h"
 #include "../core/screens.h"   // declares sdScreensDir, so it is checked against the definition
 #include "../core/backup.h"    // and sdNightly
@@ -744,7 +745,7 @@ const Command kCommands[] = {
 // PS_PIN, so CONFIG refuses the flash pins on the form (syscfg::pinProblem)
 // instead of writing one that readKey then quietly declines, and a pin
 // another feature holds (1.1.0). The long labels are for 80 columns.
-const PluginSetting kSettings[] = {
+constexpr PluginSetting kSettings[] = {
 #ifdef BBS_SD_SDMMC1
     // The slot is SDMMC on the board's own wiring (board.h): nothing to set.
     { "slot",    "Card slot", PS_INFO, 0, 0, 20, "Wired on the board; not a setting.",
@@ -773,6 +774,8 @@ const PluginSetting kSettings[] = {
       nullptr, "Nightly backup",
       "A full backup zip every night into the card's backup folder; the last 7 kept." },
 };
+static_assert(cfgw::fields(kSettings),
+              "a CONFIG label or note is wider than its column (cfgwidth.h)");
 
 // setting: the live value, for a key system.cfg does not carry yet
 void setting(const char* key, char* out, size_t n) {

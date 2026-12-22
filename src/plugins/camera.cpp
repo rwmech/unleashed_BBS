@@ -94,6 +94,7 @@
 #include "../core/fx.h"
 #include "../core/photos.h"            // the cameras' verbs and the shared budget (1.2.0)
 #include "../core/plugin.h"
+#include "../core/cfgwidth.h"
 #include "../core/runner.h"            // the worker is a job on the background runner (1.1.2)
 #include "../core/bbs_util.h"          // wrap: the busy line at the width
 #include "../core/silent.h"
@@ -1514,19 +1515,19 @@ const photos::Provider kProv = { "camera", provRunning, provLevels };
 // CONFIG camera. Labels are 9 characters at 40 columns; the wide ones for
 // 80 are the plan's wording.
 // ---------------------------------------------------------------------------
-const PluginSetting kSettings[] = {
+constexpr PluginSetting kSettings[] = {
     { "snap",      "Snap",      PS_CYCLE, 0, 0, 6, "Who may take a photo.", kLevels,
       "Who may take a photo" },
     { "photos",    "Photos",    PS_CYCLE, 0, 0, 6, "Who may see and download photos.", kLevels,
       "Who may see photos" },
     // The choices follow the sensor the last bring-up found (g_sizeChoices).
-    { "size",      "Size",      PS_CYCLE, 0, 0, 5, "What this sensor gives; up to its largest.",
+    { "size",      "Size",      PS_CYCLE, 0, 0, 5, "What the sensor gives, to its largest.",
       g_sizeChoices, "Resolution" },
     // One direction on every sensor: the OV2640's own JPEG takes it as is,
     // and every re-encode (the GC0308's, the watermark's) is 100 minus it.
     { "quality",   "Quality",   PS_NUM,   4, 40, 2, "Lower: sharper, bigger. 10-12 is good.", nullptr,
       "JPEG quality", "4 to 40, lower is sharper and bigger; 10-12 suggested. Same on every sensor." },
-    { "names",     "Names",     PS_CYCLE, 0, 0, 12, "SNAP-date, with the handle, or by handle.",
+    { "names",     "Names",     PS_CYCLE, 0, 0, 12, "SNAP-date, with handle, or by handle.",
       camrules::kSchemes, "Name snaps" },
     { "watermark", "Watermark", PS_YESNO, 0, 0, 3, "Board, date and who, in a corner.", nullptr,
       "Watermark" },
@@ -1569,6 +1570,8 @@ const PluginSetting kSettings[] = {
     { "pic_gamma",    "Gamma",    PS_CYCLE, 0, 0, 3, "1.0 none; lower darkens the middle.",
       campic::kGammas, "Gamma", "1.0 changes nothing. Lower darkens the middle tones (a washed-out sky)." },
 };
+static_assert(cfgw::fields(kSettings),
+              "a CONFIG label or note is wider than its column (cfgwidth.h)");
 
 void setting(const char* key, char* out, size_t n) {
     char w[24];

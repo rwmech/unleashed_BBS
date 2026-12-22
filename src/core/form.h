@@ -177,7 +177,19 @@ public:
     // labelWidth / lineWidth: the label column and the width of a line the
     // form draws (the rule under the title), for a screen laid out beside
     // one (WHOIS), so the two agree at both widths.
-    static uint8_t labelWidth(const Term& t) { return wide(t) ? 20 : 9; }
+    static uint8_t labelWidth(const Term& t) { return wide(t) ? kLabelWide : kLabelNarrow; }
+
+    // The columns a label and a status line have, as constants (1.3.0), so a
+    // table can be checked against them at compile time (core/cfgwidth.h).
+    // drawField pads AND CUTS a label to its column and the status line cuts
+    // too, silently: "Ask router to forward" shipped as "Ask router to
+    // forwar" and the co-sysop rows lost their digit. Every CONFIG table is
+    // measured against these at build time; a form built at run time is
+    // measured on the host as it opens (Form::begin, BBS_HOST).
+    static constexpr uint8_t kLabelNarrow  = 9;
+    static constexpr uint8_t kLabelWide    = 20;
+    static constexpr uint8_t kStatusNarrow = 38;
+    static constexpr uint8_t kStatusWide   = 78;
     static uint8_t lineWidth(const Term& t)  { return wide(t) ? 79 : 39; }
 
     // ask: a yes-or-no question before a save, on the status line (or its
@@ -210,7 +222,7 @@ private:
     // four rows of 37 on a C64, two of 74 at 80.
     static uint8_t areaW(const Term& t)     { return wide(t) ? 74 : 37; }
     static uint8_t areaRows(const Term& t)  { return wide(t) ? 2 : 4; }
-    static uint8_t statusW(const Term& t)   { return wide(t) ? 78 : 38; }
+    static uint8_t statusW(const Term& t)   { return wide(t) ? kStatusWide : kStatusNarrow; }
     // Line mode: how much of a current value "[...]" shows before "...".
     static uint8_t shownCut(const Term& t)  { return wide(t) ? 60 : 20; }
 

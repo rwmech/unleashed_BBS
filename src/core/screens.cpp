@@ -73,6 +73,18 @@ char tokChar(uint8_t b, bool pet) {
     return 0;
 }
 
+// roleToken: 1..14 for @TITLE@ .. @BUSY@ (Color::Title + n - 1), else 0.
+// theme.h's role order, and its words in capitals.
+uint8_t roleToken(const char* tok) {
+    static const char* const kRoles[] = {
+        "TITLE", "HEAD", "RULE", "BODY", "DIM", "VALUE", "KEY",
+        "ACTION", "HANDLE", "IDENT", "UP", "WARN", "RISK", "BUSY",
+    };
+    for (uint8_t i = 0; i < sizeof(kRoles) / sizeof(kRoles[0]); ++i)
+        if (!strcmp(tok, kRoles[i])) return static_cast<uint8_t>(i + 1);
+    return 0;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -204,6 +216,7 @@ bool ScreenPlayer::openFound(const Found& f) {
     paused_   = false;
     typeMs_   = 0;
     pace_     = true;
+    lastRole_ = 0xFF;
     return true;
 }
 
@@ -222,6 +235,13 @@ void ScreenPlayer::close() {
 // emitByte: one file byte to the terminal in the file's native format
 // ---------------------------------------------------------------------------
 void ScreenPlayer::emitByte(Term& t, Timeline& tl, uint8_t b) {
+    // A colour the file sets for itself: the next role token says itself in
+    // full rather than trusting what it sent last. PETSCII's colour and
+    // reverse codes are all below 0x20 or in 0x80..0x9F.
+    if (mode_ == Mode::Ansi && b == 0x1B) lastRole_ = 0xFF;
+    if (mode_ == Mode::Pet && (b < 0x20 || (b >= 0x80 && b < 0xA0)) && b != 0x0D) lastRole_ = 0xFF;
+    // A RETURN on a C64 ends reverse: a bar role must say itself again.
+    if (mode_ == Mode::Pet && b == 0x0D && t.inBar()) { t.lineEnded(); lastRole_ = 0xFF; }
     switch (mode_) {
         case Mode::Pet:
             tl.putc(b);
@@ -297,6 +317,22 @@ void ScreenPlayer::runToken(Term& t, Timeline& tl, const Vars& v) {
     else if (!strcmp(tok_, "DATE"))  { char d[24]; clk::fmt(d, sizeof(d), "%a %d %b %Y"); say(t, tl, d); }
     else if (!strcmp(tok_, "TIME"))  { char d[16]; clk::fmt(d, sizeof(d), "%H:%M"); say(t, tl, d); }
     else if (!strcmp(tok_, "CLS"))   { t.cls(tl); lines_ = 0; }
+    // A colour role (1.3.0, the theme spec section 2): the board's theme,
+    // per terminal, in all three flavours of file. Nothing on plain ASCII.
+    else if (uint8_t r = roleToken(tok_)) {
+        if (r != lastRole_) {
+            t.color(tl, static_cast<Color>(15 + r));
+            lastRole_ = r;
+        }
+    }
+    // A palette colour by name (@BLUE@): drawn as named in every theme, the
+    // way a caller's own @BLUE@ is. What a literal colour in a stock screen
+    // became when tools/mkscreens.py turned its colours into tokens, so it
+    // keeps the theme's background where the raw SGR reset it.
+    else if (static_cast<uint8_t>(colorByName(tok_, static_cast<Color>(0xFF))) < 16) {
+        t.colorLiteral(tl, colorByName(tok_, Color::Grey));
+        lastRole_ = 0xFF;
+    }
     else if (!strcmp(tok_, "BELL"))  { t.bell(tl); }
     else if (!strncmp(tok_, "DELAY:", 6)) {
         tl.delay(static_cast<uint16_t>(atoi(tok_ + 6)));

@@ -90,10 +90,16 @@ struct Painter {
     uint8_t used    = 0;              // codes that have acted
     bool    rang    = false;          // @BELL@ is once a message
     bool    bells   = true;           // the reader has the bell on
+    // cur is a colour the writer named (@RED@), drawn exactly as named in
+    // every theme (1.3.0): a caller who writes red means red. base is the
+    // board's, through the theme. Sits in the padding before reserve, so a
+    // Painter (info.cpp keeps a few) did not grow.
+    bool    lit     = false;
     size_t  reserve = 0;              // bytes still to come, which an effect must leave
 
     void begin(Color c, bool bellOn) {
         base = cur = c;
+        lit = false;
         used = 0;
         rang = false;
         bells = bellOn;
@@ -118,7 +124,7 @@ void row(Term& t, Timeline& tl, const char* text, uint8_t cols, Painter& p);
 
 // endParagraph: the message has an explicit line break here. Colour goes
 // back to the base, the way it does at the end of a chat line.
-inline void endParagraph(Painter& p) { p.cur = p.base; }
+inline void endParagraph(Painter& p) { p.cur = p.base; p.lit = false; }
 
 // plain: the text with the codes taken out and an effect's own text kept.
 // For previews and lists, where an effect would be noise and a colour code

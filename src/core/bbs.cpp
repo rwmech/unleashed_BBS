@@ -2029,6 +2029,7 @@ void Bbs::onAnyKey(Session& s, uint32_t now) {
     if (then == AfterKey::SignupForm) startForm(s, FormKind::Signup, now);
     else if (then == AfterKey::KnowMore) askKnowMore(s);   // rules read, now the warning
     else if (then == AfterKey::ConfigClosed) configClosedRow(s, now);   // a closed board's sysop
+    else if (then == AfterKey::ConfigBack) configPreviewBack(s, now);    // CONFIG theme's preview
     else                              prompt(s);
 }
 

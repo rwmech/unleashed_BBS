@@ -300,8 +300,16 @@ test_compose: test_compose.cpp ../src/core/compose.h
 # was typed, never split a code, and count the per-message limit exactly as
 # the row does; each of those is invisible to a reading of the code and
 # shows up only as a row that overflows somebody's C64.
-test_codes: test_codes.cpp ../src/core/codes.cpp ../src/core/codes.h ../src/core/fx.cpp ../src/core/term.cpp ../src/core/timeline.cpp
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ test_codes.cpp ../src/core/codes.cpp ../src/core/fx.cpp ../src/core/term.cpp ../src/core/timeline.cpp
+test_codes: test_codes.cpp ../src/core/codes.cpp ../src/core/codes.h ../src/core/fx.cpp ../src/core/term.cpp ../src/core/theme.cpp ../src/core/timeline.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ test_codes.cpp ../src/core/codes.cpp ../src/core/fx.cpp ../src/core/term.cpp ../src/core/theme.cpp ../src/core/timeline.cpp
+
+# Themes (1.3.0): the escape stream itself, byte for byte, in every theme on
+# ANSI and PETSCII. A test that strips escapes cannot see colour, so this one
+# reads nothing else: SGR 0 leading every colour, the background each theme
+# paints, a title bar opened and closed on both terminals, a caller's
+# literal colour left alone, and plain ASCII left with no colour at all.
+test_theme: test_theme.cpp ../src/core/term.cpp ../src/core/term.h ../src/core/theme.cpp ../src/core/theme.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ test_theme.cpp ../src/core/term.cpp ../src/core/theme.cpp
 
 # Improv Wi-Fi Serial. The expected bytes are worked by hand in the test,
 # not produced by the codec, because a board that only ever talks to itself
@@ -360,8 +368,8 @@ test_bans: test_bans.cpp ../src/core/guard.h ../src/core/guard.cpp ../src/platfo
 # photos_ line wins over [plugin:camera]'s keep, max, floor, tl_keep and
 # tl_max in either order in the file, and an old line stands in only where
 # the file has no photos_ line. syscfg::parseFile alone, on a temporary file.
-test_photos_cfg: test_photos_cfg.cpp ../src/core/sysconfig.cpp ../src/core/sysconfig.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ test_photos_cfg.cpp ../src/core/sysconfig.cpp
+test_photos_cfg: test_photos_cfg.cpp ../src/core/sysconfig.cpp ../src/core/sysconfig.h ../src/core/theme.cpp ../src/core/term.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ test_photos_cfg.cpp ../src/core/sysconfig.cpp ../src/core/theme.cpp ../src/core/term.cpp
 
 # The camera's rules and its watermark (1.1.0): names, limits, retention,
 # the timelapse's schedule, the download offer, the JPEG comment, and the
@@ -411,7 +419,8 @@ formats:
 	@python3 ../tools/check_formats.py --self-test
 	@python3 ../tools/check_formats.py ../src
 
-test: licence formats test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_camera test_photos_cfg test_sshlink test_skin test_panel_photo test_bans test_ax25
+test: licence formats test_theme test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_camera test_photos_cfg test_sshlink test_skin test_panel_photo test_bans test_ax25
+	./test_theme
 	./test_link
 	./test_ax25
 	./test_skin

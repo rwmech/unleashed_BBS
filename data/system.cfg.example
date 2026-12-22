@@ -10,6 +10,14 @@
 # Empty means the software's own name.
 board_name = My Board
 
+# The board's look, on every terminal and on the display (1.3.0, CONFIG
+# theme): unleashed, amber, green, c64, hotdog or custom. custom reads the
+# fourteen theme_<role> lines, each a C64 colour name; CONFIG colours
+# writes them. The roles: title head rule body dim value key action handle
+# ident up warn risk busy.
+theme = unleashed
+#theme_body = ltgrey
+
 # Network name for DHCP and mDNS (name.local). a-z 0-9 -, applies at boot.
 hostname = unleashed
 
@@ -198,16 +206,13 @@ mail_slots = 32  ; messages the board holds at once, 0 switches mail off
 mail_chars = 512 ; longest a message may be
 mail_days  = 14  ; how long one waits before it expires
 
-; Room colours. Any C64 colour name: black white red cyan purple green
-; blue yellow orange brown ltred darkgrey grey ltgreen ltblue ltgrey
-color_node    = cyan      ; the #2 in "#2:Daytona) hi"
-color_punct   = darkgrey  ; the : and the rank bracket
-color_handle  = ltgreen   ; the handle
-color_text    = white     ; what was said
-color_old     = darkgrey  ; history shown on the way in
-color_notice  = yellow    ; *** joined, left, votes, kicks
-color_room    = cyan      ; the banner and /s
-color_private = purple    ; a line meant for one caller
+; Room colours follow the board's theme (CONFIG theme) unless one is set
+; here: any C64 colour name (black white red cyan purple green blue yellow
+; orange brown ltred darkgrey grey ltgreen ltblue ltgrey) is drawn as named
+; in every theme, and "theme" follows it. The keys: color_node, color_punct,
+; color_handle, color_text, color_old, color_notice, color_room,
+; color_marker, color_private, color_pmark, color_action.
+;color_handle = ltgreen   ; the handle, green whatever the theme
 
 # Share a serial device: one operator types, everyone else watches.
 # Uses the second UART, never the console, so flashing still works.

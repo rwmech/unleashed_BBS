@@ -216,6 +216,12 @@ uint8_t width(const Code& c) {
     }
 }
 
+// paint: the painter's colour, literal when the writer named it (1.3.0)
+void paint(Term& t, Timeline& tl, const Painter& p) {
+    if (p.lit) t.colorLiteral(tl, p.cur);
+    else       t.color(tl, p.cur);
+}
+
 // afford: may an effect take its frames and bytes and still leave the rest
 // of the message room to print? Timeline::put is all or nothing and its
 // callers do not check, so an effect that ate the buffer would cost later
@@ -241,11 +247,13 @@ void act(Term& t, Timeline& tl, const Code& c, uint8_t cols, uint8_t& col, Paint
     switch (c.kind) {
         case Kind::Colour:
             p.cur = c.colour;
-            t.color(tl, p.cur);
+            p.lit = true;
+            paint(t, tl, p);
             break;
         case Kind::Normal:
             p.cur = p.base;
-            t.color(tl, p.cur);
+            p.lit = false;
+            paint(t, tl, p);
             break;
         case Kind::Blink:
             if (afford(tl, p, 6u * (strlen(text) * 2 + 12))) fx::blink(t, tl, text, kBlinks, kBlinkMs);
@@ -301,7 +309,7 @@ void act(Term& t, Timeline& tl, const Code& c, uint8_t cols, uint8_t& col, Paint
             break;
     }
     // An effect may leave the terminal in reverse or in another colour.
-    t.color(tl, p.cur);
+    paint(t, tl, p);
 }
 
 } // namespace
@@ -379,7 +387,7 @@ const char* wrap(const char* src, char* out, size_t outN, uint8_t cols, const Pa
 // row
 // ---------------------------------------------------------------------------
 void row(Term& t, Timeline& tl, const char* text, uint8_t cols, Painter& p) {
-    t.color(tl, p.cur);
+    paint(t, tl, p);
     uint8_t col = 0;
     const char* s = text;
     while (*s) {

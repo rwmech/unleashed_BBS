@@ -1,14 +1,14 @@
-[0;34mออออออออออออออออออออออออออออออออออออออออออออออออออออออออออออ
-[1;37m@BBS@[0;37m v@VER@[0;36m  a telnet BBS on a bare ESP32
-[0;34mออออออออออออออออออออออออออออออออออออออออออออออออออออออออออออ
-[0;37m Node @NODE@ of @NODES@, you are [1;33m@USER@[0;37m
+@RULE@ออออออออออออออออออออออออออออออออออออออออออออออออออออออออออออ
+@VALUE@@BBS@@BODY@ v@VER@@RULE@  a telnet BBS on a bare ESP32
+@RULE@ออออออออออออออออออออออออออออออออออออออออออออออออออออออออออออ
+@BODY@ Node @NODE@ of @NODES@, you are @KEY@@USER@@BODY@
 
-[1;37m (C) 2026 Robert Mech
-[0;37m Free software: GNU General Public License v3 or later.
-[0;37m Source and license: see the repository.
+@VALUE@ (C) 2026 Robert Mech
+@BODY@ Free software: GNU General Public License v3 or later.
+@BODY@ Source and license: see the repository.
 
-[0;36m Built on ESP-IDF, FreeRTOS, lwIP and littlefs; their notices
-[0;36m travel with the firmware.
+@RULE@ Built on ESP-IDF, FreeRTOS, lwIP and littlefs; their notices
+@RULE@ travel with the firmware.
 
-[1;33m HARDWARE[0;37m shows what this board is running on.
-[0;34mออออออออออออออออออออออออออออออออออออออออออออออออออออออออออออ[0m
+@KEY@ HARDWARE@BODY@ shows what this board is running on.
+@RULE@ออออออออออออออออออออออออออออออออออออออออออออออออออออออออออออ@BODY@

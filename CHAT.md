@@ -187,16 +187,22 @@ mail_slots = 64     ; messages the board holds at once, 0 switches mail off
 mail_chars = 512    ; longest a message may be
 mail_days  = 14     ; how long one waits before it expires
 
-color_node    = cyan       ; the #2 in "#2:Daytona) hi"
-color_punct   = darkgrey   ; the : and the rank bracket
-color_handle  = ltgreen    ; the handle
-color_text    = white      ; what was said
-color_old     = darkgrey   ; history shown on the way in
-color_notice  = yellow     ; *** joined, left, votes, kicks
-color_room    = cyan       ; the banner, /s and the like
-color_private = purple     ; a line meant for one caller
-color_marker  = cyan       ; the --> in front of anything the board says
+; Each colour follows the board's theme (CONFIG theme, 1.3.0) unless it
+; is set here. `theme` says so outright; any colour name fixes it.
+color_node    = theme      ; the #2 in "#2:Daytona) hi"
+color_punct   = theme      ; the : and the rank bracket
+color_handle  = theme      ; the handle
+color_text    = theme      ; what was said
+color_old     = theme      ; history shown on the way in
+color_notice  = theme      ; *** joined, left, votes, kicks
+color_room    = theme      ; the banner, /s and the like
+color_private = theme      ; a line meant for one caller
+color_marker  = theme      ; the --> in front of anything the board says
 ```
+
+A value equal to the colour these had before 1.3.0 (`cyan`, `darkgrey`,
+`ltgreen`, `white`, `darkgrey`, `yellow`, `cyan`, `purple`, `cyan`) is read
+as `theme`, so a board that copied the old example follows the theme.
 
 ## The board's own voice
 
