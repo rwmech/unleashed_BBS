@@ -208,7 +208,7 @@ Session* Bbs::ringTarget(bool& away) {
     for (uint8_t pass = 0; pass < 2; ++pass) {
         for (uint8_t i = 0; i <= BBS_MAX_NODES; ++i) {
             Session* o = i == 0 ? &sysop_ : &nodes_[i - 1];
-            if (o->st == SState::Free || !o->loggedIn || o->fd < 0) continue;
+            if (o->st == SState::Free || !o->loggedIn || !live(*o)) continue;
             if (o->level != Access::Sysop) continue;
             if (!o->visible || o->lurk) continue;        // hidden: as good as not on
             if (o->dnd) { away = true; continue; }
@@ -667,7 +667,7 @@ void Bbs::ringEnd(RingEnd how) {
     // D or X, which the sysop has just done.
     bool callerLeft = how == RingEnd::NoAnswer || how == RingEnd::Stopped ||
                       how == RingEnd::HungUp;
-    if (callerLeft && sys && sys->st != SState::Free && sys->loggedIn && sys->fd >= 0) {
+    if (callerLeft && sys && sys->st != SState::Free && sys->loggedIn && live(*sys)) {
         char line[96];
         snprintf(line, sizeof(line), mailed ? "%s (%s) %s. It is in MAIL."
                                             : "%s (%s) %s. Their note is saved.", n.handle,
@@ -708,7 +708,7 @@ void Bbs::serviceRing(uint32_t now) {
     // never rung, and one left ringing would also hold the board-wide "one
     // at a time" against the next caller, which says a sysop is there.
     if (!sys || sys->st == SState::Free || sys->st == SState::Closing || !sys->loggedIn ||
-        sys->fd < 0 || sys->level != Access::Sysop || !sys->visible || sys->lurk) {
+        !live(*sys) || sys->level != Access::Sysop || !sys->visible || sys->lurk) {
         ringEnd(RingEnd::Gone);
         return;
     }

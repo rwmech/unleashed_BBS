@@ -72,6 +72,7 @@ constexpr const char kName[]      = "serial";
 constexpr uint16_t   kScrollback  = 1024;     // bytes replayed to a joiner
 constexpr uint16_t   kReadChunk   = 128;      // bytes taken from the port per tick
 constexpr uint16_t   kRoomNeeded  = 512;      // output room a watcher must have
+constexpr uint8_t    kPort        = BBS_SERIAL_PORT;   // the UART this plugin takes (1.3.0)
 
 // The board profile's (board.h): UART2's usual 16 and 17 on a WROOM-32E,
 // header IO2 and IO1 on the Waveshare S3, whose 16 and 17 are its TF slot
@@ -171,7 +172,7 @@ void toWatchers(const uint8_t* data, size_t n) {
 void status(Session& s, const char* extra) {
     char buf[80];
     snprintf(buf, sizeof(buf), "%s %u %u%c%u  rx %u tx %u%s%s",
-             plat::serialIsOpen() ? "Port open" : "Port closed",
+             plat::serialIsOpen(kPort) ? "Port open" : "Port closed",
              static_cast<unsigned>(g_baud), g_bits, g_parity, g_stop,
              static_cast<unsigned>(g_rxBytes), static_cast<unsigned>(g_txBytes),
              extra && *extra ? "  " : "", extra ? extra : "");
@@ -202,7 +203,7 @@ void leave(Session& s, const char* why) {
 }
 
 void join(Bbs& bbs, Session& s) {
-    if (!plat::serialIsOpen()) {
+    if (!plat::serialIsOpen(kPort)) {
         s.term.color(s.tl, Color::LightRed);
         s.term.text(s.tl, "The serial port is not open.");
         bbs.prompt(s);
@@ -259,7 +260,7 @@ void onKey(Session& s, int k, uint32_t now) {
     else if (k == KEY_BACKSPACE) { out[n++] = 0x08; }
     else if (k >= 0x20 && k <= 0x7E) { out[n++] = static_cast<uint8_t>(k); }
     else return;
-    g_txBytes += plat::serialWrite(out, n);
+    g_txBytes += plat::serialWrite(kPort, out, n);
 }
 
 // ---------------------------------------------------------------------------
@@ -267,9 +268,9 @@ void onKey(Session& s, int k, uint32_t now) {
 // ---------------------------------------------------------------------------
 void tick(uint32_t now) {
     (void)now;
-    if (!plat::serialIsOpen()) return;
+    if (!plat::serialIsOpen(kPort)) return;
     uint8_t buf[kReadChunk];
-    size_t n = plat::serialRead(buf, sizeof(buf));
+    size_t n = plat::serialRead(kPort, buf, sizeof(buf));
     if (!n) return;
     g_rxBytes += static_cast<uint32_t>(n);
     keep(buf, n);
@@ -299,7 +300,7 @@ bool start(Bbs& bbs) {
         plat::log("serial: no room for the %u byte scrollback", static_cast<unsigned>(kScrollback));
         return false;
     }
-    if (!plat::serialOpen(g_rx, g_tx, g_baud, g_bits, g_parity, g_stop)) {
+    if (!plat::serialOpen(kPort, g_rx, g_tx, g_baud, g_bits, g_parity, g_stop)) {
         plat::log("serial: could not open the port on rx %d tx %d", g_rx, g_tx);
         free(g_back);
         g_back = nullptr;
@@ -312,7 +313,7 @@ bool start(Bbs& bbs) {
 
 void stop() {
     g_operator = nullptr;
-    plat::serialClose();
+    plat::serialClose(kPort);
     free(g_back);
     g_back    = nullptr;
     g_backLen = 0;
@@ -337,7 +338,7 @@ void setLine(Bbs& b, Session& s, const char* arg) {
     }
     g_baud = baud;
     if (fmt[0]) parseFormat(fmt);
-    plat::serialSetLine(g_baud, g_bits, g_parity, g_stop);
+    plat::serialSetLine(kPort, g_baud, g_bits, g_parity, g_stop);
     plat::log("serial: line set to %u %u%c%u by %s", static_cast<unsigned>(g_baud), g_bits,
               g_parity, g_stop, s.user);
     status(s, "changed");
@@ -382,7 +383,7 @@ const Command kCommands[] = {
     { "SERIAL", "", 0, CF_READ, "SERIAL", "watch the serial device",
       [](Bbs& b, Session& s, const char* a, uint32_t) {
           if (!*a)                    { join(b, s); return; }
-          if (ieq(a, "STATUS"))       { status(s, plat::serialIsOpen() ? "" : "closed"); b.prompt(s); return; }
+          if (ieq(a, "STATUS"))       { status(s, plat::serialIsOpen(kPort) ? "" : "closed"); b.prompt(s); return; }
           if (!strncmp(a, "SET", 3) || !strncmp(a, "set", 3)) {
               if (!mayDrive(s)) {
                   s.term.color(s.tl, Color::LightRed);

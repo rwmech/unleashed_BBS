@@ -64,6 +64,7 @@
 #include "form.h"
 #include "ring.h"
 #include "../platform/platform.h"
+#include "line.h"                      // a caller fed by a stream, not a socket (1.3.0)
 #if BBS_HAS_SSH
 #include "sshlink.h"                   // an SSH caller's link instead of a socket (1.1.2)
 #endif
@@ -322,6 +323,10 @@ struct Session {
     bool         lurk        = false;  // staff: hidden and pages off
     int8_t       histPos     = -1;     // -1 = editing a fresh line
     Session*     snooper     = nullptr;// sysop session mirroring this output
+    // line (1.3.0): a stream caller line (line.h), the serial line or a ham
+    // radio callsign, when this caller has no socket. fd is then -1, and
+    // Bbs::live() is what "still connected" means. Null for telnet and SSH.
+    cline::Line*  line        = nullptr;
 #if BBS_HAS_SSH
     // SSH (1.1.2, S3 only). link replaces the socket: fd is then its wake
     // descriptor, which select() waits on as it would the socket. sniff
@@ -483,6 +488,30 @@ public:
     // nightly one is the case that matters: it runs while the sysop is free
     // to type SD UNMOUNT. A restore already being put live is not stopped.
     void dropCardJob();
+
+    // -- stream lines (bbs_line.cpp, 1.3.0; the contract is line.h) ----------
+    // lineReserve: keep a caller node for a stream line, off telnet and SSH,
+    // from a producer's start to its stop. A node with a caller on it is
+    // kept from the moment that caller leaves.
+    void     lineReserve(uint8_t node, bool on);
+    uint16_t lineReserved() const { return reserved_; }
+    // lineOpen: a call begins on the first free node in nodes (bit n is node
+    // n). Null with *why set when there is none, the board is shut down or a
+    // restore holds callers off.
+    Session* lineOpen(cline::Line& l, uint16_t nodes, uint32_t now, const char** why = nullptr);
+    // linePush: the caller's bytes, as many as the session can take now.
+    size_t   linePush(cline::Line& l, const uint8_t* d, size_t n, uint32_t now);
+    // lineClose: the far end went; the session ends now, without ended().
+    void     lineClose(cline::Line& l, const char* why, uint32_t now);
+    // lineSession: the session a Line is on, or null.
+    Session* lineSession(const cline::Line& l);
+    // live: still connected, by a socket, SSH's link or a stream line.
+    static bool live(const Session& s) { return s.fd >= 0 || s.line != nullptr; }
+    // localCaller: on the board's own network. A stream line says so itself
+    // (F_LOCAL); everybody else by their address (localAddr).
+    static bool localCaller(const Session& s);
+    // lineKind: how this caller came in.
+    static cline::Kind lineKind(const Session& s);
 
     // -- for plugins ---------------------------------------------------------
     // own: the plugin takes this session: keys go to its onKey hook and the
@@ -688,6 +717,13 @@ private:
     void openSession(Session& s, int fd, const char* ip, uint32_t ipAddr, Role role, uint32_t now);
     void closeSession(Session& s, const char* why, uint32_t now);
     void readSession(Session& s, uint32_t now);
+    // lineRead: a stream line's pull (Ops::read), into the input path a
+    // socket's bytes take after the telnet filter (bbs_line.cpp, 1.3.0).
+    void lineRead(Session& s, uint32_t now);
+    // freeNode: a free caller node for a telnet or SSH caller, skipping the
+    // nodes stream lines keep (reserved_); any free node for a stream line.
+    Session* freeNode(bool stream);
+    uint16_t reserved_ = 0;          // bit n: node n is a stream line's
 #if BBS_HAS_SSH
     // SSH (1.1.2): the settle's sniff, the handoff, the link's input, the
     // wait while the SSH task logs the caller in, the account check it asks

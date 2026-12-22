@@ -362,7 +362,7 @@ bool Bbs::localAddr(const char* ip) {
 // ---------------------------------------------------------------------------
 void Bbs::elevate(Session& s, uint32_t now, bool setup, bool atLogin) {
     if (sysop_.st != SState::Free) {
-        if (s.role == Role::Caller && localAddr(s.ip)) {
+        if (s.role == Role::Caller && localCaller(s)) {
             plat::log("bbs: sysop node in use, node %s takes sysop in place (%s)",
                       nodeName(s).t, s.ip);
             coElevate(s, Access::Sysop, now, setup, atLogin);
@@ -833,10 +833,9 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
         return;
     }
 
-    Session* free = nullptr;
-    for (auto& n : nodes_) {
-        if (n.st == SState::Free) { free = &n; break; }
-    }
+    // A sysop on a stream line may go back to any free node, the line's own
+    // among them; one on a socket only to a node no stream line keeps.
+    Session* free = freeNode(s.line != nullptr);
     if (!free) {
         say(s.term, s.tl, Color::LightRed, "No free caller node.");
         prompt(s);
