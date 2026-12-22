@@ -106,18 +106,27 @@ public:
     // telnet sessions must double any 0xFF data byte (IAC IAC)
     void setIacEscape(bool on) { iacEsc_ = on; }
     bool iacEscape()   const { return iacEsc_; }
+    // radio: a caller over packet radio (1.3.0). Their terminal echoes and
+    // edits a line itself and sends it whole, and every byte the board sends
+    // is air time shared by the channel, so nothing is drawn twice: no echo,
+    // no rub-out, no cursor movement, no bell, no animation (fx). Plain
+    // ASCII underneath; the line's CR LF becomes CR in the radio's own write.
+    void setRadio(bool on) { radio_ = on; }
+    bool radio()       const { return radio_; }
     TermType type()    const { return type_; }
     Charset  charset() const { return cs_; }
     uint8_t  cols()    const { return cols_; }
     uint8_t  rows()    const { return rows_; }
     bool     isPet()   const { return type_ == TermType::Pet40 || type_ == TermType::Pet80; }
     bool     isAnsi()  const { return type_ == TermType::Ansi; }
-    const char* name() const { return nameOf(type_, cs_); }
+    // Over radio the caller's terminal is the radio (WHO, NODES, DASH, the
+    // console): what is plain ASCII underneath is not what anybody asks.
+    const char* name() const { return radio_ ? "Radio" : nameOf(type_, cs_); }
     static const char* nameOf(TermType t, Charset cs);
     // shortName: the same in five characters, for a column that has no room
     // for ten (the dashboard's where-from page at 40 columns): CP437, UTF8,
     // PET40, PET80, ASCII.
-    const char* shortName() const { return shortOf(type_, cs_); }
+    const char* shortName() const { return radio_ ? "RADIO" : shortOf(type_, cs_); }
     static const char* shortOf(TermType t, Charset cs);
 
     // init: put the remote terminal in a known state (charset, colors, cls)
@@ -188,6 +197,7 @@ private:
     // implementing the least widely supported code in the SGR set.
     Color    cur_  = Color::LightGrey;
     bool     iacEsc_ = false;
+    bool     radio_  = false;
 
     // input escape parser (ANSI arrow keys, stray CPR replies)
     uint8_t  esc_      = 0;   // 0 idle, 1 got ESC, 2 in CSI, 3 in SS3

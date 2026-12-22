@@ -294,6 +294,10 @@ void Bbs::rememberStaff(const Session& s, Access level) {
 
 void Bbs::restoreStaff(Session& s) {
     if (s.guest || !s.user[0] || s.role != Role::Caller) return;
+    // A line that may carry no staff (a radio link) never gets it back
+    // either: staffIp is an address and a line's is a callsign, but say so
+    // rather than lean on the two never matching.
+    if (s.line && (s.line->flags & cline::F_NOSTAFF)) return;
     if (s.level != Access::None) return;           // already elevated this call
 
     // No clock means no way to tell whether the week has elapsed, so it

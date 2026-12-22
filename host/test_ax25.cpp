@@ -269,6 +269,7 @@ struct Air {
     uint32_t delay = 40;
     uint32_t sent = 0;
     bool deaf[2] = { false, false };   // a side that hears nothing
+    unsigned iFrames[2] = { 0, 0 };    // I-frames each side put on the air
 };
 
 struct Side {
@@ -285,6 +286,7 @@ struct Side {
 };
 
 bool g_trace = false;
+uint32_t g_gather = 0;              // setup()'s Config::gatherMs
 
 void trace(const char* tag, int from, uint32_t now, const uint8_t* b, size_t n) {
     if (!g_trace) return;
@@ -298,6 +300,10 @@ void sSend(void* ctx, const uint8_t* f, size_t n) {
     Side* s = static_cast<Side*>(ctx);
     Air& a = *s->air;
     ++a.sent;
+    {
+        ax25::Frame fr;
+        if (ax25::decode(f, n, fr) && fr.kind() == ax25::Kind::I) ++a.iFrames[s->id];
+    }
     const bool lost = a.rng.chance(a.loss);
     trace(lost ? "LOST" : "send", s->id, s->now, f, n);
     if (g_trace) {
@@ -347,6 +353,7 @@ void setup(Side& s, int id, Air& air, const char* call, uint8_t k, uint16_t pacl
     c.t1Ms = 1000;
     c.t3Ms = 20000;
     c.n2 = 10;
+    c.gatherMs = g_gather;
     ax25::Engine::Hooks h;
     h.ctx = &s;
     h.send = sSend;
@@ -694,6 +701,49 @@ void testNrError() {
 
 } // namespace
 
+// gatherMs: a screen written in pieces goes as one frame, a full one at once.
+void testGather() {
+    printf("AX.25 gathering short writes\n");
+    Air air;
+    Side A, B;
+    g_gather = 200;
+    setup(A, 0, air, "N0CALL", 4, 128);
+    g_gather = 0;
+    setup(B, 1, air, "N0CALL-1", 4, 128);
+    Side* sides[2] = { &A, &B };
+    uint32_t now = 0xFFFFFF00u;          // across the wrap, for the stamp
+    A.now = B.now = now;
+    ax25::Addr bbs;
+    ax25::parseCall("N0CALL", bbs);
+    B.e.connect(bbs, nullptr, 0, now);
+    run(air, sides, now, 3000);
+    const uint8_t a[] = "Welcome ", b[] = "to the ", c[] = "board.";
+    A.e.write(0, a, sizeof(a) - 1);
+    run(air, sides, now, 60);
+    A.e.write(0, b, sizeof(b) - 1);
+    run(air, sides, now, 60);
+    A.e.write(0, c, sizeof(c) - 1);
+    run(air, sides, now, 20);
+    check("short writes wait while more is coming", air.iFrames[0] == 0);
+    run(air, sides, now, 400);
+    check("then go as one I-frame", air.iFrames[0] == 1 && B.got[0] == "Welcome to the board.");
+    const std::string big = pattern(128, 9);
+    A.e.write(0, reinterpret_cast<const uint8_t*>(big.data()), big.size());
+    run(air, sides, now, 20);
+    check("a full paclen goes at once", air.iFrames[0] == 2);
+    run(air, sides, now, 500);
+    check("and arrives whole", B.got[0].size() == 21 + 128);
+    // A trickle a byte every 100 ms, under gatherMs apart, for two seconds:
+    // the wait runs from the oldest byte, so it cannot hold them for ever.
+    const unsigned before = air.iFrames[0];
+    for (int k = 0; k < 20; ++k) {
+        const uint8_t one = static_cast<uint8_t>('a' + k);
+        A.e.write(0, &one, 1);
+        run(air, sides, now, 100);
+    }
+    check("a trickle still goes, a frame each gather", air.iFrames[0] - before >= 5);
+}
+
 int main() {
     testKiss();
     testFrames();
@@ -704,6 +754,7 @@ int main() {
     testFull();
     testNotOurs();
     testNrError();
+    testGather();
     printf("test_ax25: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

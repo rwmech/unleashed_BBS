@@ -103,6 +103,8 @@ enum class SState : uint8_t {
     AskSysop,  // the sysop's account at login: "Sysop password:", Enter skips (1.1.0)
     Waiting,   // the background runner is doing something slow for this caller:
                // a spinner, keys dropped, then what waitFor says (1.1.2)
+    RfWait,    // a radio caller: their callsign is being looked up (1.3.0)
+    RfAnswer,  // a radio caller typing the passphrase letters asked (1.3.0)
 #if BBS_HAS_SSH
     SshWait,   // an SSH caller: the SSH task is running the key exchange and login (1.1.2)
 #endif
@@ -494,6 +496,13 @@ public:
     // from a producer's start to its stop. A node with a caller on it is
     // kept from the moment that caller leaves.
     void     lineReserve(uint8_t node, bool on);
+    // setRadioThirdParty: the ham plugin's switch (1.3.0). Off keeps the
+    // room, mail and the forums, where callers off the air write, from
+    // radio callers.
+    void     setRadioThirdParty(bool on) { rfThirdParty_ = on; }
+    // rfPrepare: the radio login's lookup job, taken from the heap once when
+    // the radio first starts (bbs_rf.cpp). False if there was no room.
+    bool     rfPrepare();
     uint16_t lineReserved() const { return reserved_; }
     // lineOpen: a call begins on the first free node in nodes (bit n is node
     // n). Null with *why set when there is none, the board is shut down or a
@@ -720,6 +729,19 @@ private:
     // lineRead: a stream line's pull (Ops::read), into the input path a
     // socket's bytes take after the telnet filter (bbs_line.cpp, 1.3.0).
     void lineRead(Session& s, uint32_t now);
+    // Packet radio callers (bbs_rf.cpp, 1.3.0): the login by callsign and
+    // passphrase letters, the account rows, and what radio refuses.
+    bool radioOn() const;
+    void rfStart(Session& s, uint32_t now);
+    void rfWait(Session& s, uint32_t now);
+    void rfFound(Session& s, users::Lookup r, const char* handle, uint32_t now);
+    void rfAsk(Session& s);
+    void rfAnswer(Session& s, uint32_t now);
+    bool radioRefuses(Session& s, const Command& c);
+    uint8_t addRadioFields(Session& s, uint8_t n);
+    bool checkRadioFields(Session& s);
+    static void copyRadio(const Session& s, UserRec& to);
+    bool rfThirdParty_ = true;       // the ham plugin's third-party switch
     // freeNode: a free caller node for a telnet or SSH caller, skipping the
     // nodes stream lines keep (reserved_); any free node for a stream line.
     Session* freeNode(bool stream);

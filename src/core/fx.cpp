@@ -64,6 +64,7 @@ void spinFrame(Term& t, Timeline& tl, Spin style, uint8_t i) {
     static const char kLine[]  = "|/-\\";
     static const char kDots[]  = ".oOo";
     static const char kArrow[] = "^>v<";
+    if (t.radio()) return;                    // no animation over radio
     i &= 3;
     switch (style) {
         case Spin::Line:
@@ -115,6 +116,7 @@ void baud(Timeline& tl, uint32_t bps) {
 // typewriter: one character per frame
 // ---------------------------------------------------------------------------
 void typewriter(Term& t, Timeline& tl, const char* s, uint16_t msPerChar) {
+    if (t.radio()) { t.text(tl, s); return; }
     size_t len   = strlen(s);
     uint16_t fit = fitSteps(tl, static_cast<uint16_t>(len), 4);
     for (size_t i = 0; i < len; ++i) {
@@ -129,6 +131,7 @@ void typewriter(Term& t, Timeline& tl, const char* s, uint16_t msPerChar) {
 void scramble(Term& t, Timeline& tl, const char* s, uint8_t rounds, uint16_t ms) {
     uint8_t len = static_cast<uint8_t>(strnlen(s, 60));
     if (!len) return;
+    if (t.radio()) { t.textN(tl, s, len); return; }
     uint16_t per = static_cast<uint16_t>(len * 2 + 8);
     uint16_t r   = fitSteps(tl, rounds, per);
     for (uint16_t k = 0; k < r; ++k) {
@@ -152,6 +155,7 @@ void scramble(Term& t, Timeline& tl, const char* s, uint8_t rounds, uint16_t ms)
 // ---------------------------------------------------------------------------
 void blink(Term& t, Timeline& tl, const char* s, uint8_t times, uint16_t ms) {
     uint8_t len = static_cast<uint8_t>(strnlen(s, 78));
+    if (t.radio()) { t.textN(tl, s, len); return; }
     uint16_t n  = fitSteps(tl, static_cast<uint16_t>(times) * 2, len * 2 + 12);
     for (uint16_t i = 0; i + 1 < n; i += 2) {
         t.reverse(tl, true);
@@ -185,7 +189,7 @@ void marquee(Term& t, Timeline& tl, const char* s, uint8_t width, uint16_t ms, u
             cell[len++] = *q;
         }
     }
-    if (!len || !width) return;
+    if (!len || !width || t.radio()) return;
     uint16_t total = static_cast<uint16_t>(len + width);
     uint16_t steps = fitSteps(tl, static_cast<uint16_t>(total * loops), width * 2 + 8);
     // virtual strip = [width blanks][text]; text enters at the right edge
@@ -211,6 +215,7 @@ void marquee(Term& t, Timeline& tl, const char* s, uint8_t width, uint16_t ms, u
 // rubout: delete n characters one at a time, back toward line start
 // ---------------------------------------------------------------------------
 void rubout(Term& t, Timeline& tl, uint8_t n, uint16_t msEach) {
+    if (t.radio()) return;
     uint16_t fit = fitSteps(tl, n, 4);
     for (uint8_t i = 0; i < n; ++i) {
         t.eraseBack(tl, 1);
@@ -220,6 +225,8 @@ void rubout(Term& t, Timeline& tl, uint8_t n, uint16_t msEach) {
 
 void typeRubout(Term& t, Timeline& tl, const char* s,
                 uint16_t msType, uint16_t hold, uint16_t msErase) {
+    // Over radio a message that would rub itself out stays, on its own line.
+    if (t.radio()) { if (*s) { t.text(tl, s); t.nl(tl); } return; }
     typewriter(t, tl, s, msType);
     tl.delay(hold);
     rubout(t, tl, static_cast<uint8_t>(strnlen(s, 255)), msErase);
@@ -229,6 +236,7 @@ void typeRubout(Term& t, Timeline& tl, const char* s,
 // rewrite: replace the last oldLen characters with new text
 // ---------------------------------------------------------------------------
 void rewrite(Term& t, Timeline& tl, uint8_t oldLen, const char* newText) {
+    if (t.radio()) { t.nl(tl); t.text(tl, newText); return; }
     t.eraseBack(tl, oldLen);
     t.text(tl, newText);
 }
@@ -238,6 +246,7 @@ void rewrite(Term& t, Timeline& tl, uint8_t oldLen, const char* newText) {
 // ===========================================================================
 
 void dots(Term& t, Timeline& tl, uint8_t count, uint16_t msEach) {
+    if (t.radio()) return;
     uint16_t fit = fitSteps(tl, count, 2);
     for (uint8_t i = 0; i < count; ++i) {
         t.ch(tl, '.');
@@ -249,6 +258,7 @@ void dots(Term& t, Timeline& tl, uint8_t count, uint16_t msEach) {
 // spinner: rotating character in place, erased when done
 // ---------------------------------------------------------------------------
 void spinner(Term& t, Timeline& tl, Spin style, uint16_t totalMs, uint16_t msEach) {
+    if (t.radio()) return;
     if (!msEach) msEach = 100;
     uint16_t steps = fitSteps(tl, totalMs / msEach, 8);
     if (!steps) return;
@@ -268,6 +278,7 @@ void spinner(Term& t, Timeline& tl, Spin style, uint16_t totalMs, uint16_t msEac
 // cursorBlink: block cursor blinking in place ("waiting for you")
 // ---------------------------------------------------------------------------
 void cursorBlink(Term& t, Timeline& tl, uint8_t times, uint16_t ms) {
+    if (t.radio()) return;
     uint16_t n = fitSteps(tl, static_cast<uint16_t>(times) * 2, 8);
     for (uint16_t i = 0; i + 1 < n; i += 2) {
         t.glyph(tl, Glyph::Block);
@@ -291,7 +302,7 @@ void working(Term& t, Timeline& tl, const char* label, uint16_t ms, const char* 
 // progressBar: [#####     ] filling left to right
 // ---------------------------------------------------------------------------
 void progressBar(Term& t, Timeline& tl, uint8_t width, uint16_t totalMs) {
-    if (!width) return;
+    if (!width || t.radio()) return;
     t.ch(tl, '[');
     for (uint8_t i = 0; i < width; ++i) t.ch(tl, ' ');
     t.ch(tl, ']');
@@ -309,6 +320,7 @@ void progressBar(Term& t, Timeline& tl, uint8_t width, uint16_t totalMs) {
 // countdown: 5..4..3..2..1 in place, then final text
 // ---------------------------------------------------------------------------
 void countdown(Term& t, Timeline& tl, uint8_t from, uint16_t msEach, const char* finalText) {
+    if (t.radio()) { if (finalText) t.text(tl, finalText); return; }
     uint16_t fit = fitSteps(tl, from, 12);
     char buf[4];
     for (uint8_t i = from; i > 0; --i) {
@@ -328,7 +340,7 @@ void countdown(Term& t, Timeline& tl, uint8_t from, uint16_t msEach, const char*
 // lineNoise: burst of garbage like a noisy phone line, then cleaned up
 // ---------------------------------------------------------------------------
 void lineNoise(Term& t, Timeline& tl, uint8_t n, uint16_t hold) {
-    if (fitSteps(tl, 4, n + 16) < 4) return;
+    if (t.radio() || fitSteps(tl, 4, n + 16) < 4) return;
     uint8_t burst1 = n / 3;
     for (uint8_t i = 0; i < n; ++i) {
         t.ch(tl, pick(kNoise, sizeof(kNoise) - 1));

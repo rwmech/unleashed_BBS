@@ -188,12 +188,13 @@ static void mirror(const CallRec& r) {
     g_mirrorWarned = false;
 
     // Tab separated so a spreadsheet opens it and a human can still read it.
-    fprintf(f, "%s\t%-20s\t%-15s\tnode %u\t%u min%s\n",
+    fprintf(f, "%s\t%-20s\t%-15s\tnode %u\t%u min%s%s\n",
             when, r.user[0] ? r.user : "(none)", r.ip,
             static_cast<unsigned>(r.node),
             static_cast<unsigned>((r.secs + 59u) / 60u),
             (r.flags & CallRec::F_GUEST) ? "\tguest" :
-            (r.flags & CallRec::F_SYSOP) ? "\tsysop" : "");
+            (r.flags & CallRec::F_SYSOP) ? "\tsysop" : "",
+            (r.flags & CallRec::F_RF) ? "\tradio" : "");
     fflush(f);
     fclose(f);
 }

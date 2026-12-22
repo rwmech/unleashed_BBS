@@ -207,6 +207,11 @@ struct Config {
     uint32_t t3Ms     = 180000; // idle link check
     uint8_t  n2       = 10;     // tries
     bool     accept   = true;   // answer an incoming SABM (false: DM, "busy")
+    // gatherMs: how long a short frame waits for more bytes before it is
+    // cut. A BBS writes a screen in pieces a pass apart; on air each piece
+    // as its own I-frame is a header, a flag and a TXDELAY apiece. A full
+    // paclen goes at once. 0 cuts at once (the tests' engines).
+    uint32_t gatherMs = 0;
 };
 
 // One connection. Plain data: the plugin allocates an array of these at
@@ -245,6 +250,8 @@ struct Conn {
     // a re-cut frame 2 would then be accepted and its bytes repeated.
     uint8_t  cut      = 0;        // frames cut from V(A) on
     uint16_t cutBytes = 0;        // the bytes they hold
+    bool     fresh    = false;    // uncut bytes began since the last poll: wroteAt is due
+    uint32_t wroteAt  = 0;        // when the oldest uncut byte arrived (Config::gatherMs)
     uint16_t frameLen[8] = {};
     uint32_t framesIn = 0, framesOut = 0, resent = 0;
 };

@@ -194,6 +194,7 @@ void Bbs::startForm(Session& s, FormKind kind, uint32_t now) {
             snprintf(s.landBuf, sizeof(s.landBuf), "%s", landText(s.edit.land));
             addField(s, n, "Handle", s.edit.handle, BBS_USER_MAX, FF_READONLY);
             n = addUserFields(s, n);
+            n = addRadioFields(s, n);                // the ham radio's rows (1.3.0)
             addField(s, n, L("Start", "Start after login"), s.landBuf, 8, FF_CYCLE, kLandPick);
             break;
         case FormKind::Password:
@@ -226,6 +227,7 @@ void Bbs::startForm(Session& s, FormKind kind, uint32_t now) {
             addField(s, n, "Handle", s.edit.handle, BBS_USER_MAX, FF_REQUIRED);
             addField(s, n, L("New pass", "New password"), s.pwA, BBS_PASS_MAX, FF_MASK);
             n = addUserFields(s, n);
+            n = addRadioFields(s, n);
             snprintf(s.landBuf, sizeof(s.landBuf), "%s", landText(s.edit.land));
             addField(s, n, L("Level", "Staff level"), s.levelBuf, 5, FF_CYCLE, levelChoices(s.level));
             addField(s, n, L("Locked", "Account locked"), s.yesno, 1, FF_YESNO);
@@ -385,6 +387,7 @@ void Bbs::formSave(Session& s, uint32_t now) {
 
         case FormKind::Profile: {
             if (!checkUserFields(s, 1)) return;
+            if (!checkRadioFields(s)) return;
             // On the stack since 1.1.0, as are the other two below; the three
             // are in separate cases and share one slot of formSave's frame.
             UserRec cur;                             // re-read: a lock or password set
@@ -393,6 +396,7 @@ void Bbs::formSave(Session& s, uint32_t now) {
                 return;
             }
             copyFields(s.edit, cur);
+            copyRadio(s, cur);
             cur.land = landValue(s.landBuf);
             users::Result r = users::update(s.user, cur);
             formDone(s, r == users::Result::Ok ? Color::LightGreen : Color::LightRed,
@@ -432,6 +436,7 @@ void Bbs::formSave(Session& s, uint32_t now) {
             if (adding && strlen(s.pwA) < BBS_PASS_MIN) { s.form.fail(1, "Password needs 4 or more characters", t, tl); return; }
             if (!adding && *s.pwA && strlen(s.pwA) < BBS_PASS_MIN) { s.form.fail(1, "Password needs 4 or more characters", t, tl); return; }
             if (!checkUserFields(s, 2)) return;
+            if (!checkRadioFields(s)) return;
             uint8_t wantLevel = levelValue(s.levelBuf);
             if (wantLevel > static_cast<uint8_t>(s.level)) {
                 s.form.fail(0, "Level above your own", t, tl);
@@ -447,6 +452,7 @@ void Bbs::formSave(Session& s, uint32_t now) {
                 if (!users::find(s.origHandle, cur)) { formDone(s, Color::LightRed, "That account no longer exists."); return; }
                 if (!mayManage(s, cur)) { formDone(s, Color::LightRed, "That account is above your level."); return; }
                 copyFields(s.edit, cur);
+                copyRadio(s, cur);
                 strncpy(cur.handle, s.edit.handle, BBS_USER_MAX);
             } else {
                 cur = s.edit;

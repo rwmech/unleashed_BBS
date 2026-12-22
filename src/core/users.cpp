@@ -326,6 +326,14 @@ private:
         else if (!strcmp(key, "day_minutes")) { if (number(iss, key, val, 0xFFFFu, n)) u.dayMinutes = static_cast<uint16_t>(n); }
         else if (!strcmp(key, "locked"))      { u.locked = ieq(val, "yes") || !strcmp(val, "1"); }
         else if (!strcmp(key, "land"))        { u.land = users::landFromKey(val); }
+        else if (!strcmp(key, "callsign"))    {
+            if (iss && strlen(val) >= sizeof(u.callsign)) problem(iss, "callsign is too long");
+            snprintf(u.callsign, sizeof(u.callsign), "%s", val);
+        }
+        else if (!strcmp(key, "rf_pass"))     {
+            if (iss && unescapedLen(val) >= sizeof(u.rfPass)) problem(iss, "rf_pass is too long");
+            copyUnescaped(u.rfPass, sizeof(u.rfPass), val);
+        }
         else if (!strcmp(key, "id"))          { if (number(iss, key, val, 0xFFFFFFFFu, n)) u.id = n; }
         else if (!strcmp(key, "retired"))     { u.retired = ieq(val, "yes") || !strcmp(val, "1"); }
         else if (!strcmp(key, "staff_at"))    { if (number(iss, key, val, 0xFFFFFFFFu, n)) u.staffAt = n; }
@@ -448,7 +456,7 @@ void writeRecord(FILE* f, const UserRec& u) {
     static const char* kLevels[] = { "user", "co2", "co1", "sysop" };
     fprintf(f, "pass = %s\nlevel = %s\ncreated = %u\nlast_call = %u\ncalls = %u\nday = %u\n"
                "day_minutes = %u\nlocked = %s\nland = %s\nid = %u\nretired = %s\n"
-               "staff_at = %u\nstaff_level = %u\nstaff_ip = %s\n\n",
+               "staff_at = %u\nstaff_level = %u\nstaff_ip = %s\n",
             u.pass, kLevels[u.level < 4 ? u.level : 0],
             static_cast<unsigned>(u.created), static_cast<unsigned>(u.lastCall),
             static_cast<unsigned>(u.calls), static_cast<unsigned>(u.dayKey),
@@ -457,6 +465,11 @@ void writeRecord(FILE* f, const UserRec& u) {
             u.retired ? "yes" : "no",
             static_cast<unsigned>(u.staffAt), static_cast<unsigned>(u.staffLevel),
             u.staffIp);
+    // Only when set (1.3.0), so an account with no radio is the same bytes
+    // as before, then the blank line that ends the block.
+    if (u.callsign[0]) fprintf(f, "callsign = %s\n", u.callsign);
+    if (u.rfPass[0]) { fputs("rf_pass = ", f); writeEscaped(f, u.rfPass); fputc('\n', f); }
+    fputc('\n', f);
 }
 
 // ---------------------------------------------------------------------------
@@ -716,6 +729,29 @@ bool byId(uint32_t id, UserRec& out) {
     fclose(f);
     if (found) statsOverlay(out);
     return found;
+}
+
+Lookup byCall(const char* base, uint32_t skip, UserRec& out) {
+    if (!base || !*base) return Lookup::Missing;
+    char p[96];
+    path(p, sizeof(p), "");
+    FILE* f = disk::open(p, "r");
+    if (!f) return g_idx == Idx::Missing ? Lookup::Missing : Lookup::Error;
+    Reader r(f);
+    bool found = false;
+    while (r.next(out)) {
+        if (out.retired || !out.callsign[0] || (skip && out.id == skip)) continue;
+        // The base: up to the dash, case folded.
+        const char* a = out.callsign;
+        const char* b = base;
+        while (*a && *a != '-' && *b &&
+               toupper(static_cast<unsigned char>(*a)) == toupper(static_cast<unsigned char>(*b))) { ++a; ++b; }
+        if ((!*a || *a == '-') && !*b) { found = true; break; }
+    }
+    fclose(f);
+    if (!found) return Lookup::Missing;
+    statsOverlay(out);
+    return Lookup::Found;
 }
 
 uint8_t count() {

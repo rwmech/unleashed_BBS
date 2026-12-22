@@ -340,6 +340,7 @@ void Term::nl(ByteSink& o) {
 void Term::cls(ByteSink& o) {
     if (isPet())       o.putc(0x93);
     else if (isAnsi()) o.puts("\x1b[2J\x1b[H");
+    else if (radio_)   o.puts("\r\n");                 // one line: air time
     else               o.puts("\r\n\r\n");
 }
 
@@ -420,7 +421,7 @@ void Term::reverse(ByteSink& o, bool on) {
 // Cursor movement (ASCII can only move left)
 // ---------------------------------------------------------------------------
 void Term::left(ByteSink& o, uint8_t n) {
-    if (!n) return;
+    if (!n || radio_) return;
     if (isPet()) { for (uint8_t i = 0; i < n; ++i) o.putc(0x9D); return; }
     if (isAnsi() && n > 3) {
         char buf[12];
@@ -483,7 +484,7 @@ void Term::gotoXY(ByteSink& o, uint8_t x, uint8_t y) {
 // left of the cursor; PC terminals need BS-space-BS.
 // ---------------------------------------------------------------------------
 void Term::eraseBack(ByteSink& o, uint8_t n) {
-    if (!n) return;
+    if (!n || radio_) return;
     if (isPet()) { for (uint8_t i = 0; i < n; ++i) o.putc(0x14); return; }
     if (isAnsi() && n > 1) {
         char buf[16];
@@ -500,6 +501,7 @@ void Term::eraseBack(ByteSink& o, uint8_t n) {
 // ---------------------------------------------------------------------------
 void Term::eraseEol(ByteSink& o, uint8_t hint) {
     if (isAnsi()) { o.puts("\x1b[K"); return; }
+    if (radio_) return;
     for (uint8_t i = 0; i < hint; ++i) o.putc(' ');
     left(o, hint);
 }
@@ -555,6 +557,7 @@ void Term::glyphs(ByteSink& o, Glyph g, uint8_t n) {
 }
 
 void Term::bell(ByteSink& o) {
+    if (radio_) return;                               // no bells on air
     o.putc(0x07);
 }
 

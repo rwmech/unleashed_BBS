@@ -448,6 +448,7 @@ void Bbs::runCommand(Session& s, const char* text, uint32_t now) {
 
     const Command* c = findCommand(verb, s);
     if (c) {
+        if (radioRefuses(s, *c)) return;
         if (!ieq(c->verb, "BYE")) {                  // staff WHO/DASH show the verb, never arguments
             strncpy(s.doing, c->verb, BBS_DOING_MAX);
             s.doing[BBS_DOING_MAX] = '\0';
@@ -878,6 +879,8 @@ const char* Bbs::doingText(const Session& s) {
     switch (s.st) {
         case SState::Detect:
         case SState::Intro:       return "connect";
+        case SState::RfWait:      return "radio";
+        case SState::RfAnswer:    return "radio";
         case SState::Form:        return "sign-up";
         case SState::AskRegister: return "sign-up";
         case SState::AskKnowMore: return "sign-up";
@@ -1951,7 +1954,8 @@ void Bbs::dashCall(Session& s, uint8_t back, NodePlan plan) {
     char mark[2] = { markForFlags(r.flags), '\0' };
     rowSeg(s, Color::LightBlue, callNode(r).t, col);
     rowSeg(s, markColor(mark[0]), mark, col);
-    const char* term = Term::nameOf(static_cast<TermType>(r.term), static_cast<Charset>(r.charset));
+    const char* term = (r.flags & CallRec::F_RF) ? "Radio"
+                     : Term::nameOf(static_cast<TermType>(r.term), static_cast<Charset>(r.charset));
     switch (plan) {
         case NodePlan::Wide:
         case NodePlan::Wide132:
@@ -2613,7 +2617,8 @@ bool Bbs::rowLast(Session& s) {
         // node 10's calls as node 0. Widest row: 68 at 80 with the IP, 32 at 40.
         NodeStr node = callNode(r);
         unsigned mins = static_cast<unsigned>((r.secs + 59u) / 60u);
-        const char* term = Term::nameOf(static_cast<TermType>(r.term), static_cast<Charset>(r.charset));
+        const char* term = (r.flags & CallRec::F_RF) ? "Radio"
+                         : Term::nameOf(static_cast<TermType>(r.term), static_cast<Charset>(r.charset));
         char h[24];
         char mk = markForFlags(r.flags);
         listHandle(h, sizeof(h), r.user, wide ? 20 : 11);

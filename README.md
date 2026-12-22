@@ -141,6 +141,10 @@ The second UART is wired to the serial bridge plugin, so a caller with permissio
 - The ESP32 speaks 3V3 logic. A 5 V device needs a level shifter, and anything with a real RS-232 port needs a transceiver such as a MAX3232. Wiring a bare RS-232 line to a GPIO pin destroys the pin.
 - This is what puts a glass terminal, a piece of test equipment, a radio, a PLC or a label printer on the board. It is also how the board itself can be reached from a terminal that has no network at all.
 
+### Packet radio
+
+From 1.3.0 the board takes calls over packet radio through an RS-232 TNC in KISS mode (Kantronics, TNC-2 class, or anything already in KISS) on UART1, through a MAX3232. The board runs AX.25 itself, so no computer sits between the radio and the BBS. A station logs in by its callsign and five letters of its account's RF pass, or comes in as a guest named by its call; never as staff. Up to four of the ten caller lines can be kept for radio. `CONFIG hamradio` sets it up, and [HAM.md](HAM.md) has the wiring and the rest.
+
 ### GPIO and the physical world
 
 - GPIO2 drives the activity LED by default, which is the LED already fitted to most dev boards. `activity_led_gpio` moves it.
@@ -305,6 +309,9 @@ src/core/users.*          accounts in users.txt: field table, handle index in RA
 src/core/sha256.*         SHA-256 for password hashes
 src/core/form.*           fill-in form widget (positional on ANSI/PETSCII, line prompts on ASCII)
 src/core/calllog.*        caller log ring file on the logs partition (LAST)
+src/core/kiss.*           KISS framing, a streaming decoder, the ways into KISS per TNC model (1.3.0)
+src/core/ax25.*           AX.25 2.0 connected mode, modulo 8, several links over one TNC (1.3.0)
+src/core/bbs_rf.cpp       a packet radio caller's login: callsign, passphrase letters, guests; the account rows
 src/core/runner.*         the background runner: one task below the BBS loop for every slow job (1.1.2)
 src/core/space.*          free-space figures, measured on the runner and kept (MEM FORCE, SYS FORCE)
 src/core/clock.*          wall clock formatting (NTP)

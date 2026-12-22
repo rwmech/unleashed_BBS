@@ -311,6 +311,7 @@ class Station:
         self.closed_by_board = False
         self.after_ua_to_disc = False
         self.refused = False
+        self.delivered = {}       # N(S) -> the bytes accepted under it, to check resends
 
     # -- the air ---------------------------------------------------------
     def _tx(self, ctl, command, info=b"", pid=None, kind="?"):
@@ -367,6 +368,8 @@ class Station:
         self.board_nr_seen = 0
         self.nr_history = []
         self.refused = False
+        self.closed_by_board = False
+        self.delivered = {}
         deadline = time.time() + timeout
         tries = 0
         while time.time() < deadline:
@@ -507,6 +510,7 @@ class Station:
                 self.vs = self.va = self.vr = 0
                 self.board_vr = 0
                 self.sent = {}
+                self.delivered = {}
                 self.events.append("reset")
                 return
             if t == FRMR:
@@ -520,6 +524,10 @@ class Station:
             return
 
         if self.state != "connected":
+            # The board closed this link itself (DISC or DM): an I or S frame
+            # after that is the board talking on a link it ended.
+            if self.closed_by_board and self.state == "disconnected":
+                self._violation("an I or S frame after it closed the link", f)
             if f.command and f.pf():
                 self._tx(DM | PF, False, kind="DM")
             return
@@ -556,6 +564,18 @@ class Station:
             self._violation(f"an I frame with PID {f.pid:#04x}, not F0", f)
         if len(f.info) > self.tnc.paclen:
             self._violation(f"an I frame of {len(f.info)} bytes, over paclen {self.tnc.paclen}", f)
+        # A packet line is printable text and CR: no LF, no escape, no bell,
+        # nothing that moves a cursor on a terminal that has none.
+        bad_bytes = sorted({b for b in f.info if b != 0x0D and not (0x20 <= b < 0x7F)})
+        if bad_bytes:
+            self._violation("control or 8-bit bytes on the air: " +
+                            " ".join(f"{b:02X}" for b in bad_bytes[:6]), f)
+        # A frame already taken under this N(S), sent again, must be the
+        # same bytes: a re-cut that moves the boundaries repeats or loses
+        # data with every check above still passing.
+        back = (self.vr - f.ns()) & 7
+        if 1 <= back <= self.tnc.k and f.ns() in self.delivered and self.delivered[f.ns()] != f.info:
+            self._violation(f"a resend of N(S) {f.ns()} carries different bytes", f)
         # The board may send N(S) from its V(A) (our last N(R) to it) up to
         # k - 1 beyond: never more than k frames outstanding.
         if not self._ns_ok(f.ns()):
@@ -563,6 +583,7 @@ class Station:
         self._ack(nr)
         if f.ns() == self.vr:
             self.received += f.info
+            self.delivered[f.ns()] = bytes(f.info)
             self.vr = (self.vr + 1) & 7
             self.rej_sent = False
             if f.pf():
@@ -772,6 +793,10 @@ class FakeTnc:
             st.board_frame(f)
         elif f.kind() == "U" and f.stype() == UI:
             self.beacons.append(f)
+        elif not (f.kind() == "U" and f.stype() == DM):
+            # A DM answers a station that is gone; anything else is the board
+            # talking to a station nobody on this air is.
+            self._violation(f"a {f.name()} to {f.dest}, a station that never called")
 
     def _air_to_board(self, raw):
         f = parse_frame(raw)

@@ -124,7 +124,8 @@ Commands are case-insensitive. The letter in brackets is a shortcut: `W` is the 
 | `SERIAL` | | Watch the serial device (the `serial` plugin). `T` takes the keyboard if you are allowed and it is free, ESC leaves. `SERIAL STATUS` prints the port, `SERIAL SET 9600 8N1` changes the line. |
 | `WHOIS [handle]` | | An account: name, member since, last call, calls, profile. Email, address and phone only on your own account (or with `USERS`). Laid out like the forms: 9 column labels under a 39 column rule at 40 columns, the longer labels under a 79 column rule at 80 (1.1.0). |
 | `PRIVACY` | | What the board knows about you: that telnet is not encrypted, how your password is stored, what the sysop can see, and the one rule that matters. Plays `screens/privacy.*`, so a sysop can rewrite it. The same screen is offered during sign-up. |
-| `PROFILE` | | Form to change your name, email, From, phone and profile. Not for guests. |
+| `PROFILE` | | Form to change your name, email, From, phone and profile. Not for guests. While packet radio runs (1.3.0) it also has **Callsign** (your call, as on the air; blank for none, and one another account carries, or another account's handle, is refused) and, once the account has a call, **RF pass**: 8 to 16 characters, five of which a radio login asks for by position. Stored readable, never your password; see HAM.md. Not over radio. |
+| `PASSWORD` over radio | | Refused, as `PROFILE` is: no account password ever crosses the air (1.3.0). |
 | `PASSWORD` | | Form: current password, then the new one twice. Not for guests. |
 | `SNAPSHOT [n\|name]` | | Boards with a camera, built in or a satellite on the link (1.2.0: one verb for every camera, and no `SNAPSHOT` at all on a board with none). Bare, it uses CONFIG photos' Default, else the built-in camera, else the first that is up; `SNAPSHOT 2` or `SNAPSHOT garden` picks one as `CAMERA` and `SATS` number and name them: the built-in camera is 1, and a satellite keeps the number CONFIG sats gives it (auto: the lowest free), so a number never moves when another satellite is paired or forgotten. A camera sat says what it is doing, by its number (1.2.0-link.18): `--> Contacting camera sat #2...` with a spinner; busy with other boards' pictures, `--> Camera sat #2 is busy, 2 ahead of you...` while the board asks again, and with another caller's picture on the air here, the same line while you wait your turn (any key leaves the line); a failure is one line, `--> Camera sat #2 didn't answer.` (or `took too long.`, `'s picture came damaged.`, `'s camera gave no picture.`, `is full, try again soon.`). At 40 columns they say `Sat #2`. Each sat keeps a log on the card, `camsat-<n>-errors.log` in the Logs area. Your limits below are one count across every camera. Takes a photo; refused with no SD card in, before the clock is set, over your limit (10 an hour, 20 a day, rolling; the sysop is exempt), or while the card is under its space floor. As shipped only staff may actually take one (the Snap setting); anyone else is told it isn't open to them. Offers `Download it now? [Y]es [X]modem [N]o` afterwards when you may download from Photos and nothing else is transferring. Hidden alias `SNAP`. One photo at a time on the whole board (1.1.2): while the built-in camera is taking one, anybody else is told `--> Camera in use by node 3, try again in a minute` (`by the board` for a timed one), wrapped at a word on 40 columns. Settings, naming and retention: see `camera` under Plugins below. |
 | `PAGE n message` | | Send a one-line message to node n: a bell, a flashing ` PAGE ` tag that rubs out, then the message. It reaches them wherever they are (see "Notices" below). |
@@ -449,6 +450,13 @@ refusal names the holder,
 `GPIO 18 is taken: CONFIG sd, Clock GPIO. Pick another.` at 80. A plugin that
 is off holds nothing, and a page that switches its plugin on is checked for
 every pin it has, since that is when it takes them.
+
+`CONFIG hamradio` (1.3.0) is packet radio through a KISS TNC on UART1: the
+station callsign, the TNC model (`kiss`, `kantronics`, `tnc2`, `custom` and
+its Init lines), RX and TX pins, the serial speed, the radio lines kept from
+the ten (0 to 4, nodes 10 down), the radio caller's columns, a Link page
+(window, paclen, TXDELAY, persistence, slot time, duplex), a Beacon page
+(text, minutes) and the third-party switch. HAM.md has every row.
 
 `CONFIG serial` (1.1.0) has the bridge's pins, speed and format: RX, TX, a
 baud rate from 300 to 115200 and a format of `8N1`, `7E1`, `8E1`, `7O1` or
@@ -1445,6 +1453,25 @@ levels.
 Pairings are kept in `p/link/peers` on the user partition and are not in a
 backup: a restored board pairs its devices again. SYS and HARDWARE have a
 `Radio link` row for staff (`on, ch 6,` and how many devices are up).
+
+#### hamradio
+
+1.3.0. Packet radio callers through an RS-232 TNC in KISS mode; the board
+runs AX.25 itself. Off as shipped, and no calls with `lines = 0`. HAM.md has
+the wiring, the keys (`call`, `tnc`, `init`, `rx`, `tx`, `baud`, `lines`,
+`cols`, `air_window`, `air_paclen`, `air_txdelay`, `air_persist`,
+`air_slot`, `air_duplex`, `beacon_text`, `beacon_min`, `third_party`) and how
+a radio caller logs in: by callsign and five letters of the account's RF
+pass, or as a guest named by the call; never staff.
+
+| Command | Who | What it does |
+|---|---|---|
+| `HAM` | staff | The TNC (model, in KISS or starting), frames in and out, bad frames, KISS errors and frames lost for want of room, and each radio line: the station, its link state, its node, frames resent. |
+
+Over radio: no echo, no effects, no bells, CR line ends, 16-row pages; no
+file transfers, no `PROFILE`, no `PASSWORD`; with `third_party = no`, no
+`CHAT`, `MAIL`, `FORUMS`, `PAGE` or `UPLINK`. WHO, NODES, DASH and LAST
+show the terminal as `Radio`.
 
 #### doors
 

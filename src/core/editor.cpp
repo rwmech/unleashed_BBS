@@ -88,7 +88,8 @@ LineEditor::Res LineEditor::key(int k, Term& t, ByteSink& o) {
     if (k == KEY_ENTER) {
         buf_[len_] = '\0';
         active_ = false;
-        if (!(flags_ & F_STAY)) t.nl(o);
+        // Over radio the caller's own terminal already ended the line.
+        if (!(flags_ & F_STAY) && !t.radio()) t.nl(o);
         return Res::Done;
     }
     if (k == KEY_BACKSPACE) {
@@ -116,7 +117,8 @@ LineEditor::Res LineEditor::key(int k, Term& t, ByteSink& o) {
 
     buf_[len_++] = c;
     buf_[len_]   = '\0';
-    if (len_ <= shown()) t.ch(o, echoFor(static_cast<uint8_t>(len_ - 1)));
+    // No echo over radio: the caller's terminal shows what they typed.
+    if (len_ <= shown() && !t.radio()) t.ch(o, echoFor(static_cast<uint8_t>(len_ - 1)));
     return Res::Editing;
 }
 
@@ -128,6 +130,7 @@ uint8_t LineEditor::shown() const {
 // redraw: re-echo the whole buffer with masking applied
 // ---------------------------------------------------------------------------
 void LineEditor::redraw(Term& t, ByteSink& o) const {
+    if (t.radio()) return;
     for (uint8_t i = 0; i < shown(); ++i) t.ch(o, echoFor(i));
 }
 

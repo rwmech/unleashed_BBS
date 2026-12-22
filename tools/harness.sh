@@ -115,6 +115,9 @@
 #                   shell      menus, sysinfo, config    (the core's screens)
 #                   login      accounts, guest, sysop    (getting in)
 #                   terminal   ansi, petscii, ascii      (the three flavours)
+#                   ham        packet radio (1.3.0): each test runs
+#                              tools/fake_tnc.py and a board copy pointed at
+#                              it with BBS_HOST_TNC, on PORT + 3990
 #                   portmap    the router asked to forward (1.2.2); each
 #                              test runs tools/fake_router.py and a board
 #                              copy pointed at it, so none of them touches

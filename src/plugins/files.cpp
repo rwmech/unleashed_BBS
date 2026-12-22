@@ -2407,6 +2407,14 @@ void startSend(Bbs& b, Session& s, const char* arg, uint32_t now) {
     uint8_t at = g_at[slotOf(s)];
     char dir[128];
 
+    // No file transfers over packet radio (1.3.0): a protocol built for a
+    // wire, on a channel shared at 1200 baud, is the channel's whole hour.
+    if (s.term.radio()) {
+        s.term.text(s.tl, "No file transfers over radio.");
+        backToArea(b, s);
+        return;
+    }
+
     if (at == 0xFF || !areaPath(at, dir, sizeof(dir))) {
         s.term.color(s.tl, Color::Grey);
         s.term.text(s.tl, "Open an area first with FILES n.");
@@ -2515,6 +2523,14 @@ void startRecv(Bbs& b, Session& s, const char* arg, uint32_t now) {
     char buf[224];        // holds "<pending dir 160>/<name 48>" with room over
     uint8_t at = g_at[slotOf(s)];
     char dir[128];
+
+    // No file transfers over packet radio (1.3.0): a protocol built for a
+    // wire, on a channel shared at 1200 baud, is the channel's whole hour.
+    if (s.term.radio()) {
+        s.term.text(s.tl, "No file transfers over radio.");
+        backToArea(b, s);
+        return;
+    }
 
     if (at == 0xFF || !areaPath(at, dir, sizeof(dir))) {
         s.term.color(s.tl, Color::Grey);

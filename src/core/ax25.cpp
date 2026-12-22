@@ -642,6 +642,11 @@ void Engine::pump(Conn& c, uint32_t now) {
                 len = c.frameLen[c.vs];               // a resend: the same bytes
             } else if (c.cutBytes < c.held && c.cut < 7) {
                 len = static_cast<uint16_t>(c.held - c.cutBytes);
+                // A short frame waits gatherMs for the rest of what is being
+                // written; the bytes are never held back from a full frame.
+                if (len < cfg_.paclen && cfg_.gatherMs &&
+                    (c.fresh || plat::since(now, c.wroteAt) < cfg_.gatherMs) && !c.closing)
+                    break;
                 if (len > cfg_.paclen) len = cfg_.paclen;
                 c.frameLen[c.vs] = len;
                 ++c.cut;
@@ -672,6 +677,7 @@ void Engine::poll(uint32_t now) {
     for (uint8_t i = 0; i < count_; ++i) {
         Conn& c = conns_[i];
         if (c.state == State::Disconnected) continue;
+        if (c.fresh) { c.fresh = false; c.wroteAt = now; }
 
         // Room again after RNR: say so.
         if (c.ownBusy && h_.room && h_.room(h_.ctx, i) >= (c.refused ? c.refused : 1)) {
@@ -731,10 +737,12 @@ size_t Engine::write(uint8_t i, const uint8_t* b, size_t n) {
     if (c.state == State::Disconnected || c.state == State::AwaitingRelease || c.closing) return 0;
     const size_t room = static_cast<size_t>(c.cap - c.held);
     if (n > room) n = room;
+    const bool started = c.cutBytes == c.held;   // nothing uncut: these start the wait
     for (size_t j = 0; j < n; ++j) {
         c.ring[(c.head + c.held) % c.cap] = b[j];
         ++c.held;
     }
+    if (n && started) c.fresh = true;
     return n;
 }
 

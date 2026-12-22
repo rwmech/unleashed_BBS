@@ -998,6 +998,7 @@ void Bbs::openSession(Session& s, int fd, const char* ip, uint32_t ipAddr, Role 
     s.tn.reset();
     s.scr.close();
     s.term.setType(TermType::Unknown, Charset::Ascii, 80, 24);
+    s.term.setRadio(false);            // a node a radio caller had (1.3.0) is a telnet one now
     s.term.setIacEscape(false);
     s.ed   = LineEditor();
     s.hist = LineHistory();
@@ -1053,6 +1054,7 @@ void Bbs::closeSession(Session& s, const char* why, uint32_t now) {
         uint8_t rank = s.rank > static_cast<uint8_t>(s.level) ? s.rank : static_cast<uint8_t>(s.level);
         r.flags   = static_cast<uint8_t>((s.role == Role::Sysop ? CallRec::F_SYSOP : 0) |
                                          (s.guest ? CallRec::F_GUEST : 0) |
+                                         (s.term.radio() ? CallRec::F_RF : 0) |
                                          (!s.guest && rank >= static_cast<uint8_t>(Access::Sysop)
                                               ? CallRec::F_RANK_SYSOP
                                               : (!s.guest && rank ? CallRec::F_RANK_CO : 0)));
@@ -1331,6 +1333,9 @@ void Bbs::serviceSession(Session& s, uint32_t now) {
             sshWait(s, now);
             return;
 #endif
+        case SState::RfWait:
+            rfWait(s, now);
+            break;
         case SState::Shell:
             if (s.scr.active()) {
                 bool more = s.scr.pump(t, tl, vars);
@@ -1478,9 +1483,11 @@ void Bbs::onDetected(Session& s, uint32_t now) {
 #if BBS_HAS_SSH
     // The one account a closed board admits, already proved by its SSH
     // password, goes straight in rather than past the closed sign.
-    if (s.role == Role::Busy || (closedTo(s) && users::count() > 0 && !s.sshAuthed)) startBusy(s, now);
+    if (lineKind(s) == cline::Kind::Rf) rfStart(s, now);       // radio: no welcome, its own login
+    else if (s.role == Role::Busy || (closedTo(s) && users::count() > 0 && !s.sshAuthed)) startBusy(s, now);
 #else
-    if (s.role == Role::Busy || (closedTo(s) && users::count() > 0)) startBusy(s, now);
+    if (lineKind(s) == cline::Kind::Rf) rfStart(s, now);       // radio: no welcome, its own login
+    else if (s.role == Role::Busy || (closedTo(s) && users::count() > 0)) startBusy(s, now);
 #endif
     else                                                              startIntro(s);
 }
@@ -2542,6 +2549,7 @@ void Bbs::skipSetup(Session& s) {
 bool Bbs::offerSysop(Session& s) {
     const SysConfig& c = syscfg::get();
     if (s.guest || s.role != Role::Caller || s.level >= Access::Sysop) return false;
+    if (s.line && (s.line->flags & cline::F_NOSTAFF)) return false;   // never asked over radio
     if (c.sysopDefault || !c.sysopPass[0]) return false;
     if (!s.edit.id || !bbsu::ieq(s.edit.handle, s.user)) return false;
     if (sysop_.st != SState::Free && !localCaller(s)) return false;
@@ -3266,6 +3274,7 @@ void Bbs::checkTimers(Session& s, uint32_t now) {
     bool inForm      = s.st == SState::Form || s.st == SState::UserList;
     bool signingUp   = inForm && !s.loggedIn;               // sign-up form: still a login
     bool login       = s.st == SState::AskName || s.st == SState::AskPass ||
+                       s.st == SState::RfWait || s.st == SState::RfAnswer ||
                        s.st == SState::AskRegister || s.st == SState::AskKnowMore ||
                        s.st == SState::AnyKey || signingUp;
     uint32_t idleMin = syscfg::get().idleMinutes;           // 0 = shell never idles out
@@ -3904,6 +3913,13 @@ void Bbs::onKey(Session& s, int k, uint32_t now) {
             LineEditor::Res r = s.ed.key(k, t, tl);
             if (r == LineEditor::Res::Abort) { askName(s); return; }   // ESC: another handle
             if (r == LineEditor::Res::Done)  onPassword(s, now);
+            return;
+        }
+
+        case SState::RfAnswer: {
+            LineEditor::Res r = s.ed.key(k, t, tl);
+            if (r == LineEditor::Res::Abort) { hangup(s, "73.", now); return; }
+            if (r == LineEditor::Res::Done)  rfAnswer(s, now);
             return;
         }
 

@@ -55,7 +55,7 @@
 // The µ is UTF-8 (C2 B5). Term::text shows it as µ on ANSI and as "u" on
 // PETSCII and ASCII. Anything that needs plain ASCII uses BBS_HOSTNAME.
 #define BBS_NAME            "\xC2\xB5nleashed BBS"
-#define BBS_VERSION         "1.3.0-ham.3"
+#define BBS_VERSION         "1.3.0-ham.4"
 #define BBS_HOSTNAME        "unleashed"  // DHCP and mDNS (unleashed.local)
 
 // BBS_VERSION_SHOWN: the version as every place a person reads one shows it
@@ -219,6 +219,7 @@
 #define BBS_PROFILE_MAX     148      // 4 x 37 at 40 columns, 2 x 74 at 80
 #define BBS_PASS_MIN        4
 #define BBS_PASS_MAX        32
+#define BBS_RF_PASS_MIN     8        // a radio passphrase (1.3.0): five of its letters are asked
 #define BBS_PASS_ROUNDS     1000     // salted SHA-256 repeated
 #define BBS_LOGIN_TRIES     3        // wrong passwords per call, then hang up
 // The sysop password a board has before anybody sets one (1.0.0, Rob). It
@@ -250,7 +251,7 @@
 #define BBS_EXT_PLUGIN_COUNT 0
 #define BBS_EXT_PLUGINS(X)
 #endif
-#define BBS_MAX_PLUGINS     (11 + BBS_BOARD_PLUGINS + BBS_EXT_PLUGIN_COUNT)   // compiled-in plugin table
+#define BBS_MAX_PLUGINS     (12 + BBS_BOARD_PLUGINS + BBS_EXT_PLUGIN_COUNT)   // compiled-in plugin table
 #define BBS_PLUGIN_TICK_MS  250      // periodic hook cadence
 // A PF_FAST plugin's cadence: 50 frames a second for the lights, which is as
 // fast as a pixel is worth updating and two loop passes apart.

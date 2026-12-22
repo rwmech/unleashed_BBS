@@ -28,6 +28,63 @@ A build is only marked **on hardware** once it has run on a real ESP32-WROOM-32E
 
 Packet radio, lane B of 1.3.0: the board runs AX.25 itself over an RS-232
 TNC in KISS mode, so no computer sits between the radio and the BBS.
+Host-tested only; nothing here has been on a radio. HAM.md is the guide.
+
+### For sysops (1.3.0-ham.4)
+
+- **The `hamradio` plugin and `CONFIG hamradio`**, off as shipped: the
+  station's callsign, the TNC model and how it goes into KISS, UART1's pins
+  and speed, up to four radio lines kept from the ten (nodes 10 down), the
+  radio caller's columns, a Link page (window, paclen, TXDELAY, persistence,
+  slot time, duplex), an ID beacon (to `BEACON`, the first as the radio comes
+  up, then every 10 minutes or more) and the third-party switch. `HAM` shows
+  the TNC and each radio line to staff.
+- **A radio caller logs in by callsign.** An account carries a call and an RF
+  pass (8 to 16 characters) in PROFILE or USER EDIT, shown only while the
+  radio runs; the call is matched by its base (`N0CALL-7` finds `N0CALL`), and
+  the board asks for five letters of the passphrase by position, the same five
+  again after a wrong answer. Each question is a strike against the handle
+  when it is asked and a right answer clears them, so hanging up on it costs
+  what a wrong answer does (the telnet lockout: five in 15 minutes). Any other
+  call is a guest named by the call. No staff over radio, ever: BYE with a
+  password is a plain logoff, nothing is compared, and remembered staff access
+  never comes back on a radio line.
+- **Radio mode**: plain ASCII, CR line ends, 16-row pages, no echo, no
+  rub-outs, no bells, no effects (each degrades to its text or to nothing),
+  short frames gathered 150 ms. No file transfers, `PROFILE` or `PASSWORD`
+  over radio; with the third-party switch off, no `CHAT`, `MAIL`, `FORUMS`,
+  `PAGE` or `UPLINK` either.
+- WHO, NODES, DASH and LAST show a radio caller's terminal as `Radio`; the
+  caller log marks the call (`CallRec::F_RF`, 16, in the flags byte, no layout
+  change) and the card's copy says `radio`.
+
+### For developers (1.3.0-ham.4)
+
+- `src/core/bbs_rf.cpp`: the login. The callsign is looked up on the runner
+  (`users::byCall`, a walk of users.txt), one at a time board-wide, and only
+  the handle comes back, so the job is about 50 bytes of static RAM.
+- `UserRec::callsign[10]` and `rfPass[17]`, written to users.txt only when
+  set (`callsign`, `rf_pass`), so an account without them is the same bytes as
+  before. They live in `Session::edit`, so they cost twelve times over.
+- `Term::setRadio`: no echo (`LineEditor`), no `left`, `eraseBack`,
+  `eraseEol` or bell, `cls` one line, `name()` "Radio", and every `fx::`
+  effect degrades. Cleared in `openSession`, so a node a radio caller had is
+  a telnet node again when the radio stops keeping it.
+- `ax25::Config::gatherMs`: a short frame waits that long from its oldest
+  byte for more; a full paclen goes at once.
+- `host/test_ax25.cpp` 69 checks; `tools/harness.sh --only=ham`, eight tests
+  over fake_tnc (guest, login, wrong answers, hanging up on the question,
+  loss both ways, a TNC-2 put in KISS, lines full, the beacon).
+- Static DRAM off the ELF: ESP32-CAM 178,904 (1,832 free; lane A's seam alone
+  is 178,592, so this lane costs 312, nearly all of it the two account fields
+  in the twelve `Session::edit`s), WROOM 166,512 (14,224 free). The plugin's
+  own statics are its heap pointer and index; its settings and buffers are one
+  heap block at start (about 9 KB with two lines at k 4, paclen 128), and the
+  login's runner job is taken from the heap at the radio's first start. Images
+  1,457,872 and 1,324,144 bytes, +24 KB on the CAM. No warnings.
+- fake_tnc now also flags a frame after the board closed the link, a resend
+  of an N(S) with different bytes, control or 8-bit bytes in an I-frame, and a
+  frame to a station that never called.
 
 - **KISS framing** (`src/core/kiss.*`): frames in and out, every escape, a
   streaming decoder that holds at most one frame and drops a frame too long

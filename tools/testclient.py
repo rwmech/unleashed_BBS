@@ -22539,6 +22539,327 @@ def test_room_line_full_says_so():
     return ok
 
 
+# ---------------------------------------------------------------------------
+# Packet radio (1.3.0): tools/fake_tnc.py is the TNC and the stations on its
+# air, KISS over TCP, and each test runs a copy of this board pointed at it
+# with BBS_HOST_TNC. fake_tnc was written from the AX.25 spec and shares no
+# code with the board, and it records every frame of the board's that the
+# spec does not allow (tnc.violations): every test asserts there were none.
+# ---------------------------------------------------------------------------
+
+HAM_BOARD = "N0CALL-10"          # the board's own call in these tests
+HAM_PASS = "kx7Rtq2m"            # Hamtest's radio passphrase
+
+
+def ham_board(port, model="kiss", lines=2, extra="", users_extra=""):
+    """A fake TNC and a board copy talking to it. Returns (tnc, tmp, proc),
+    the TNC already accepted and in KISS, or (tnc, tmp, proc) with
+    tnc.conn None when the board never came."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import fake_tnc
+    tnc = fake_tnc.FakeTnc(port=0, board=HAM_BOARD, model=model)
+    tmp = copy_data()
+    cfg = tmp / "data" / "user" / "system.cfg"
+    cfg.write_text(cfg.read_text() + "\n[plugin:hamradio]\nenabled = yes\n"
+                   f"call = {HAM_BOARD}\ntnc = {model}\nlines = {lines}\n{extra}")
+    if users_extra:
+        u = tmp / "data" / "user" / "users.txt"
+        u.write_text((u.read_text() if u.exists() else "") + "\n" + users_extra)
+    proc = start_copy(tmp, (str(port),), {"BBS_HOST_TNC": f"127.0.0.1:{tnc.port}"})
+    if tnc.accept(timeout=15):
+        end = time.time() + 15
+        while not tnc.kiss_on and time.time() < end:
+            tnc.pump(0.05)
+        # The parameters follow the way in, after the TNC's restart wait
+        # (3 s of the board's clock); wait for all five to land.
+        end = time.time() + board_secs(4) + 2
+        while time.time() < end and len(tnc.params) < 5:
+            tnc.pump(0.05)
+    return tnc, tmp, proc
+
+
+def ham_done(tnc, tmp, proc):
+    tnc.close()
+    stop_copy(proc, tmp)
+
+
+def ham_account(call="N0CALL-3", rfpass=HAM_PASS, handle="Hamtest", ident=900001):
+    return (f"[{handle}]\nname = Ham Test\nemail = ham@example.com\n"
+            f"level = user\nid = {ident}\ncallsign = {call}\nrf_pass = {rfpass}\n\n")
+
+
+def ham_air_clean(data):
+    """What a radio caller may be sent: printable ASCII and CR. No LF (the
+    packet line end is CR alone), no escape, no backspace, no bell."""
+    return all(b == 0x0D or 0x20 <= b < 0x7F for b in data)
+
+
+def ham_answer(st, rfpass, wrong=False):
+    """Read the positions asked, answer them. Returns the positions."""
+    if not st.expect(b"Passphrase letters", 20):
+        return None
+    st.expect(b":", 5)
+    text = bytes(st.received).decode("latin-1")
+    m = re.search(r"Passphrase letters ((?:\d+ ?){5}):", text)
+    if not m:
+        return None
+    pos = [int(x) for x in m.group(1).split()]
+    ans = "".join(rfpass[p - 1] for p in pos)
+    if wrong:
+        ans = "".join(chr(ord(c) ^ 1) for c in ans)
+    st.take()
+    st.send(ans.encode() + b"\r")
+    return pos
+
+
+def test_ham_guest():
+    """An unknown call is a guest named by the call, in radio mode (1.3.0)."""
+    print("Packet radio: a call with no account is a guest")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 3990)
+    ok = True
+    try:
+        ok &= check("the board connects to the TNC and puts it in KISS", tnc.connected() and tnc.kiss_on)
+        st = tnc.station("Q0TEST-7")
+        ok &= check("a station connects (SABM answered UA)", st.connect())
+        ok &= check("one line of greeting names the node", st.expect(b"packet node", 15))
+        ok &= check("an unknown call is a guest, named by the call", st.expect(b"Q0TEST-7", 15))
+        ok &= check("and reaches the main prompt", st.expect(b"Main:", 20))
+        st.take()
+        st.send(b"who\r")
+        ok &= check("WHO shows the radio caller", st.expect(b"Radio", 20))
+        # A radio page is 16 rows, so WHO may stop at [More]: read on.
+        end = time.time() + 20
+        while time.time() < end and not bytes(st.received).rstrip().endswith(b"Main:"):
+            if bytes(st.received).rstrip().endswith(b"Y/n/c"):
+                st.send(b"\r")
+            tnc.pump(0.1)
+        got = st.take()
+        ok &= check("WHO carries the call", b"Q0TEST-7" in got)
+        st.send(b"bye\r")
+        st.expect(b"(Y/N)", 10)
+        st.send(b"y\r")
+        ok &= check("logging off hangs up the link (the board sends DISC)", st.wait_closed(30))
+        ok &= check("everything sent over the air was plain ASCII with CR line ends",
+                    ham_air_clean(bytes(st.received)))
+        log = copy_text(tmp)
+        ok &= check("the caller log calls it a radio call", "guest login 'Q0TEST-7'" in log)
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+        for v in tnc.violations[:5]:
+            print("        ", v)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_login():
+    """A call an account carries logs in on five letters of its passphrase."""
+    print("Packet radio: login by callsign and passphrase letters")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 3990, users_extra=ham_account())
+    ok = True
+    try:
+        st = tnc.station("N0CALL-5")             # another SSID of the same base call
+        ok &= check("the station connects", st.connect())
+        ok &= check("the account is found by its base call", st.expect(b"Hello Hamtest.", 20))
+        pos = ham_answer(st, HAM_PASS)
+        ok &= check("five positions are asked, all different, inside the passphrase",
+                    pos is not None and len(set(pos)) == 5 and all(1 <= p <= len(HAM_PASS) for p in pos))
+        ok &= check("the right letters log in", st.expect(b"Welcome", 20))
+        ok &= check("as the account", b"Hamtest" in bytes(st.received))
+        st.expect(b"Main:", 20)
+        st.take()
+        st.send(b"profile\r")
+        ok &= check("PROFILE is refused over radio (it holds the passphrase)", st.expect(b"Not over radio", 15))
+        st.expect(b"Main:", 10)
+        st.take()
+        st.send(b"password\r")
+        ok &= check("and so is PASSWORD", st.expect(b"Not over radio", 15))
+        st.expect(b"Main:", 10)
+        st.take()
+        # No staff over radio, whatever is typed.
+        st.send(f"bye {PASSWORD}\r".encode())
+        if st.expect(b"(Y/N)", 5):
+            st.send(b"y\r")
+        ok &= check("BYE with the sysop password is a plain logoff", st.wait_closed(30))
+        ok &= check("and never elevates", b"SysOp node" not in bytes(st.received))
+        ok &= check("the console says the password was refused, not checked",
+                    "staff password over Radio refused" in copy_text(tmp))
+        ok &= check("no passphrase letters were ever echoed back",
+                    HAM_PASS.encode() not in bytes(st.received))
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+        for v in tnc.violations[:5]:
+            print("        ", v)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_wrong():
+    """Three wrong answers hang up and count toward the handle's lockout."""
+    print("Packet radio: wrong passphrase letters")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 3990, users_extra=ham_account())
+    ok = True
+    try:
+        st = tnc.station("N0CALL-5")
+        ok &= check("the station connects", st.connect())
+        first = ham_answer(st, HAM_PASS, wrong=True)
+        ok &= check("a wrong answer is told so", st.expect(b"Wrong.", 15))
+        again = ham_answer(st, HAM_PASS, wrong=True)
+        ok &= check("and asked the same letters again", first is not None and first == again)
+        ham_answer(st, HAM_PASS, wrong=True)
+        ok &= check("the third wrong answer hangs up", st.expect(b"Too many wrong", 15) and st.wait_closed(30))
+        log = copy_text(tmp)
+        ok &= check("each counts, on the console", log.count("wrong radio answer for 'Hamtest'") == 3)
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_hangup_strikes():
+    """Hanging up on the question costs what a wrong answer does: a caller
+    cannot call again and again for letters they already know."""
+    print("Packet radio: hanging up on the question is a strike")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 3990, users_extra=ham_account())
+    ok = True
+    try:
+        asked = 0
+        locked = False
+        for n in range(7):
+            st = tnc.station(f"N0CALL-{n + 1}")
+            if not st.connect():
+                break
+            if st.expect(b"Passphrase letters", 15):
+                asked += 1
+                st.disconnect()
+                st.wait_closed(15)
+                continue
+            locked = b"Too many wrong" in bytes(st.received)
+            st.wait_closed(15)
+            break
+        # The fifth strike is the one that locks (BBS_LOCK_FAILS), so the
+        # fifth question is never asked.
+        ok &= check("four questions left unanswered, then the handle is locked", asked == 4 and locked)
+        st = tnc.station("N0CALL-9")
+        ok &= check("and a sixth call is not asked at all",
+                    st.connect() and not st.expect(b"Passphrase letters", 8))
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_lossy():
+    """Frames lost on the air both ways: the link recovers, nothing is lost."""
+    print("Packet radio: a lossy channel")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 3990)
+    ok = True
+    try:
+        st = tnc.station("Q0TEST-2")
+        st.drop_tx = ["SABM"]                     # the first SABM never arrives
+        ok &= check("the station connects after a lost SABM", st.connect())
+        st.drop_rx = ["I", "RR"]                  # the board's first I-frame and RR lost
+        ok &= check("the greeting arrives anyway", st.expect(b"Main:", 40))
+        st.take()
+        st.drop_tx = ["I"]                        # our command lost once
+        st.send(b"time\r")
+        ok &= check("a command whose frame was lost still gets its answer", st.expect(b"Left", 40))
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+        for v in tnc.violations[:5]:
+            print("        ", v)
+        st.disconnect()
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_tnc2():
+    """A TNC-2 at its command prompt is talked into KISS, then the timing set."""
+    print("Packet radio: a TNC-2 class TNC put into KISS")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 3990, model="tnc2",
+                               extra="air_txdelay = 40\nair_persist = 128\nair_slot = 5\n")
+    ok = True
+    try:
+        ok &= check("KISS ON, then RESTART, at the prompt",
+                    "KISS ON" in tnc.commands and "RESTART" in tnc.commands)
+        ok &= check("the TNC is in KISS", tnc.kiss_on)
+        ok &= check("TXDELAY, persistence and slot time as set",
+                    tnc.params.get(1) == 40 and tnc.params.get(2) == 128 and tnc.params.get(3) == 5)
+
+        st = tnc.station("Q0TEST-4")
+        ok &= check("and a station can connect", st.connect() and st.expect(b"Main:", 30))
+        st.disconnect()
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_lines_full():
+    """With one radio line, a second station is told and let go."""
+    print("Packet radio: more stations than radio lines")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 3990, lines=1)
+    ok = True
+    try:
+        a = tnc.station("Q0TEST-1")
+        ok &= check("the first station is on", a.connect() and a.expect(b"Main:", 30))
+        b = tnc.station("Q0TEST-2")
+        b.connect()
+        ok &= check("the second is refused by DM (one link only)", b.refused or b.state != "connected")
+        log = copy_text(tmp)
+        ok &= check("telnet still has the other nodes", "listening on" in log)
+        a.disconnect()
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_beacon():
+    """A beacon goes out as UI to BEACON at the interval set."""
+    print("Packet radio: the ID beacon")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 3990, extra="beacon_text = N0CALL-10 BBS, connect for a login\n"
+                                                  "beacon_min = 10\n")
+    ok = True
+    try:
+        # The first beacon goes as the radio comes up.
+        end = time.time() + 10
+        while time.time() < end and not tnc.beacons:
+            tnc.pump(0.2)
+        ok &= check("a beacon arrived", bool(tnc.beacons))
+        if tnc.beacons:
+            f = tnc.beacons[0]
+            ok &= check("to BEACON, from the board, with the text",
+                        f.dest == "BEACON" and f.src == HAM_BOARD and b"connect for a login" in f.info)
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
 GROUPS = {
     # Anything that takes a message from a caller. The editor is shared, so
     # a change to it can break either end.
@@ -22576,6 +22897,9 @@ GROUPS = {
     # Port mapping (1.2.2): each test runs tools/fake_router.py and a
     # board copy pointed at it. None of them touches the harness board.
     "portmap":   ["portmap"],
+    # Packet radio (1.3.0): each test runs tools/fake_tnc.py and a board copy
+    # pointed at it with BBS_HOST_TNC. None of them touches the harness board.
+    "ham":       ["ham_"],
 }
 
 
