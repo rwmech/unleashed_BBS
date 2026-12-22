@@ -417,6 +417,7 @@ void Bbs::elevate(Session& s, uint32_t now, bool setup, bool atLogin) {
     }
     NodeStr from = nodeName(s);
     bool fromNode = s.role == Role::Caller;
+    const bool unseen = s.loggedIn && !(s.visible && !s.lurk);   // a hidden co-sysop
 
     moveSession(s, sysop_, 0, Role::Sysop);
 
@@ -469,7 +470,9 @@ void Bbs::elevate(Session& s, uint32_t now, bool setup, bool atLogin) {
     // The sysop arrives visible now, so the public caller count just moved
     // and the directory should hear about it. Without this a board would
     // advertise one fewer caller than it has until the next login.
-    presenceChanged(d);
+    // Somebody who had hidden (and so "left") is back, and is said to be.
+    if (unseen) seenChanged(d, false);
+    else        presenceChanged(d);
     if (setup) { beginSetup(d, now); return; }
     staffLanding(d, now, atLogin);
 }
@@ -864,6 +867,7 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
 
     if (s.role != Role::Sysop) {
         plat::log("bbs: node %u drops %s (%s)", s.id, syscfg::levelName(s.level), s.user);
+        const bool was = s.visible && !s.lurk;
         s.level      = Access::None;
         s.perms      = 0;
         s.visible    = true;
@@ -875,6 +879,7 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
         s.timeAdjMin = 0;
         s.timeWarned = 0;
         s.lastInput  = now;
+        seenChanged(s, was);                     // hidden, and so "left": back now
         say(s.term, s.tl, Color::LightGreen, "Staff access dropped.");
         prompt(s);
         return;
@@ -889,6 +894,7 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
         return;
     }
     uint8_t id = free->id;
+    const bool was = s.visible && !s.lurk;
     moveSession(s, *free, id, Role::Caller);
 
     Session& d = *free;
@@ -908,6 +914,7 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
     snprintf(buf, sizeof(buf), "Back on node %u.", id);
     say(d.term, d.tl, Color::LightGreen, buf);
     plat::log("bbs: sysop node -> node %u (%s)", id, d.user);
+    seenChanged(d, was);
     prompt(d);
 }
 
@@ -3636,6 +3643,9 @@ bool Bbs::configReloadAll(char* err, size_t errLen) {
 void Bbs::restartPlugins(uint32_t mask) {
     // A restore that replaced users.txt removed sysop.last with it (ziparc).
     sysopLastLoad();
+    // Everything, but not a plugin that asked to be left alone (PF_KEEP):
+    // renaming the board used to hang up every station on the radio.
+    if (mask == plugins::kAll) mask &= ~plugins::kept();
     // A plugin about to be stopped may have callers inside it. Hand them
     // back to the command prompt first: a session left owning a plugin
     // that has given its memory back is a session that never comes home.

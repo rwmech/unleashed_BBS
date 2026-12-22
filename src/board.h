@@ -182,6 +182,11 @@
 #if !CONFIG_NEWLIB_NANO_FORMAT
 #error "the nano printf in sdkconfig.defaults was not applied: delete sdkconfig.<env> and build again"
 #endif
+// The same trap for the accept queue (1.3.0), which has to hold a full
+// listen backlog or the last callers of a burst are reset.
+#if CONFIG_LWIP_TCP_ACCEPTMBOX_SIZE < 8
+#error "the accept queue in sdkconfig.defaults was not applied: delete sdkconfig.<env> and build again"
+#endif
 // The VFS table (1.2.1): 12 on every S3, from sdkconfig.defaults.esp32s3.
 // With SSH and a card mounted an S3 fills the IDF's default 8, and a card
 // that is the ninth user fails to mount as ESP_ERR_NO_MEM. A stale

@@ -3740,6 +3740,7 @@ void Bbs::deliverShell(Session& s) {
     // every terminal; on a C64 a DEL past column 0 would wrap to the line above.
     t.reset(tl);
     t.eraseBack(tl, static_cast<uint8_t>(promptCols(s) + s.ed.shown()));
+    if (t.radio()) t.nl(tl);                         // nothing rubs out over radio: a line of its own
 
     while (tl.freeBytes() > 768 && s.mb.pop(m)) {
         if (m.kind == BusKind::Ring) {

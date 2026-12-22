@@ -5728,6 +5728,29 @@ def test_sysop_burst_wrong():
     return ok
 
 
+def test_drop_after_lurk():
+    """DROP after LURK reads as calling in (1.3.0). LURK says "left node S";
+    DROP put the same person back in WHO with nothing said, and their real
+    logoff then said "left" a second time. A catch: on the merge before the
+    review DROP posts nothing."""
+    print("Sysop: DROP after LURK is an arrival")
+    watcher = ansi_login("DropWatch")
+    drain(watcher)
+    s = cfg_sysop("DropSysop")
+    drain(s)
+    watcher.buf.clear()
+    s.send(b"lurk\r")
+    ok = check("LURK reads as a logoff", watcher.wait_for(b"*** DropSysop left node S", 8))
+    watcher.buf.clear()
+    s.send(b"drop\r")
+    ok &= check("DROP then reads as a login",
+                s.wait_for(b"Back on node", 6) and watcher.wait_for(b"*** DropSysop is on node", 8))
+    s.close()
+    watcher.close()
+    time.sleep(1.0)
+    return ok
+
+
 def test_lurk_reads_as_hangup():
     """LURK and HIDE read as hanging up, SHOW as calling in (1.3.0).
 
@@ -23549,7 +23572,7 @@ HAM_BOARD = "N0CALL-10"          # the board's own call in these tests
 HAM_PASS = "kx7Rtq2m"            # Hamtest's radio passphrase
 
 
-def ham_board(port, model="kiss", lines=2, extra="", users_extra=""):
+def ham_board(port, model="kiss", lines=2, extra="", users_extra="", edits=None, env=None):
     """A fake TNC and a board copy talking to it. Returns (tnc, tmp, proc),
     the TNC already accepted and in KISS, or (tnc, tmp, proc) with
     tnc.conn None when the board never came."""
@@ -23558,12 +23581,12 @@ def ham_board(port, model="kiss", lines=2, extra="", users_extra=""):
     tnc = fake_tnc.FakeTnc(port=0, board=HAM_BOARD, model=model)
     tmp = copy_data()
     cfg = tmp / "data" / "user" / "system.cfg"
-    cfg.write_text(cfg.read_text() + "\n[plugin:hamradio]\nenabled = yes\n"
+    cfg.write_text(cfg_with(cfg.read_text(), edits or {}) + "\n[plugin:hamradio]\nenabled = yes\n"
                    f"call = {HAM_BOARD}\ntnc = {model}\nlines = {lines}\n{extra}")
     if users_extra:
         u = tmp / "data" / "user" / "users.txt"
         u.write_text((u.read_text() if u.exists() else "") + "\n" + users_extra)
-    proc = start_copy(tmp, (str(port),), {"BBS_HOST_TNC": f"127.0.0.1:{tnc.port}"})
+    proc = start_copy(tmp, (str(port),), {"BBS_HOST_TNC": f"127.0.0.1:{tnc.port}", **(env or {})})
     if tnc.accept(timeout=15):
         end = time.time() + 15
         while not tnc.kiss_on and time.time() < end:
@@ -23722,6 +23745,139 @@ def test_serial_line_local():
         finally:
             serial_line_stop(proc, tmp, master, slave)
             shutil.rmtree(pins, ignore_errors=True)
+    return ok
+
+
+def test_ham_beside_serial():
+    """The radio beside the serial caller line, and through a CONFIG save (1.3.0).
+
+    Both kept node 10 as shipped, so whichever caller came second was told
+    the line was busy; the radio steps round the serial line's node now. A
+    save of a core CONFIG page restarted every plugin, which hung up every
+    station on the air to rename the board; the radio is left alone unless
+    its own section changed. And with the third-party switch off, a page from
+    a telnet caller is not sent out over the air. All catches: each check
+    marked below fails on the merge before the review."""
+    print("Packet radio: beside the serial line, through a CONFIG save")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    import tty
+    port = PORT + 3990
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    tnc, tmp, proc = ham_board(
+        port, extra="third_party = no\n",
+        edits={("plugin:serial", "enabled"): "yes", ("plugin:serial", "mode"): "caller",
+               ("plugin:serial", "line_node"): str(MAX_NODES), ("plugin:serial", "line_idle"): "10"},
+        env={"BBS_SERIAL_DEV2": os.ttyname(slave)})
+    ok = True
+    try:
+        ok &= check("the serial line keeps the node it asked for",
+                    f"caller line on node {MAX_NODES}" in copy_log(tmp, "caller line on node"))
+        st = tnc.station("N0CALL-7")
+        ok &= check("a station connects", st.connect() and st.expect(b"Main:", 25))
+        # Two, so both of the radio's lines are in use: on the merge before
+        # the review one of them was the serial line's own node.
+        st2 = tnc.station("N1CALL")
+        ok &= check("and a second", st2.connect() and st2.expect(b"Main:", 25))
+        t = PtyCaller(master)
+        ok &= check("and the serial terminal still gets its line", serial_call(t))      # catch
+        m = re.search(r"node (\d+) guest N0CALL-7|N0CALL-7.*?node (\d+)|node (\d+)[^\n]*N0CALL-7", copy_text(tmp))
+        node = int(next(g for g in m.groups() if g)) if m else 0
+        ok &= check(f"the station's node (it is {node}) is not the serial line's", 0 < node < MAX_NODES)
+
+        c = Caller(ansi=True, port=port)
+        ok &= check("a telnet sysop is on", c.wait_for(b"Enter your handle", 12) and login(c, "HamSaver"))
+        c.buf.clear()
+        c.send(f"page {node} words from the internet\r".encode())
+        ok &= check("third-party off: a telnet page to the station is refused",         # catch
+                    c.wait_for(b"is not taking pages", 5))
+        c.send(b"bye testsysop\r")
+        ok &= check("elevated", c.wait_for(b"SysOp node", 6))
+        c.pump(0.5)
+        cfg_open(c, b"board", b"Board name")
+        c.send(b"\x08" * 45 + b"Renamed Radio Board" + F1)
+        ok &= check("the board is renamed from CONFIG",
+                    cfg_verdict(c, [b"Saved and live", b"Saved"]) is not None)
+        tnc.pump(1.0)
+        st.take()
+        st.send(b"time\r")
+        ok &= check("and the station is still on, and answered", st.expect(b"Main:", 20))   # catch
+        ok &= check("nothing of the page went out on the air", b"words from" not in bytes(st.received))
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+        t.close()
+        c.close()
+    finally:
+        ham_done(tnc, tmp, proc)
+        for fd in (master, slave):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return ok
+
+
+def test_ham_pass_refused_save():
+    """USER EDIT keeps a radio passphrase hidden, and whole, through a save
+    that is refused (1.3.0).
+
+    The form stays open when the handle is taken, and it was refilled from
+    the file: the passphrase in the clear. And blanking the call emptied the
+    passphrase at once, so a save refused for another row, then made with the
+    call typed back in, wrote an empty one. Both fail on the merge before the
+    review."""
+    print("Packet radio: a refused USER EDIT save and the RF pass")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    port = PORT + 3990
+    other = "[Taken]\nname = T\nemail = t@example.com\nlevel = user\nid = 900002\n\n"
+    tnc, tmp, proc = ham_board(port, users_extra=ham_account() + other)
+    users_txt = tmp / "data" / "user" / "users.txt"
+    ok = True
+
+    def rf_pass():
+        m = re.search(r"\[Hamtest\](.*?)(?=\n\[|\Z)", users_txt.read_text(), re.S)
+        m = m and re.search(r"^rf_pass = (.*)$", m.group(1), re.M)
+        return m.group(1) if m else None
+
+    try:
+        c = Caller(ansi=True, port=port)
+        ok &= check("a sysop is on", c.wait_for(b"Enter your handle", 12) and login(c, "HamEditor"))
+        c.send(b"bye testsysop\r")
+        c.wait_for(b"SysOp node", 6)
+        c.pump(0.5)
+        c.buf.clear()
+        c.send(b"user edit Hamtest\r")
+        ok &= check("USER EDIT opens", c.wait_for(b"EDIT ACCOUNT", 6))
+        c.pump(0.6)
+        c.send(b"\x08" * 24 + b"Taken" + F1)
+        ok &= check("a handle that is taken is refused", c.wait_for(b"That handle is taken", 6))
+        c.buf.clear()
+        cfg_walk_to(c, b"never your password", tries=20)
+        c.pump(0.3)
+        ok &= check("the passphrase is not shown by the refusal", HAM_PASS.encode() not in plain(c.buf))
+        c.send(b"\x1b")
+        c.pump(0.6)
+
+        c.buf.clear()
+        c.send(b"user edit Hamtest\r")
+        c.wait_for(b"EDIT ACCOUNT", 6)
+        c.pump(0.6)
+        c.send(b"\x08" * 24 + b"Taken")                   # refused again, for the handle
+        cfg_walk_to(c, b"Your call, as on the air", tries=20)
+        c.send(b"\x08" * 12 + F1)                          # with the call blanked
+        ok &= check("refused for the handle, with the call blanked", c.wait_for(b"That handle is taken", 6))
+        c.pump(0.4)
+        c.send(b"\x08" * 24 + b"Hamtest")                  # the focus went to the handle
+        cfg_walk_to(c, b"Your call, as on the air", tries=20)
+        c.send(b"N0CALL-3" + F1)
+        c.pump(1.5)
+        ok &= check("with the call typed back in, the save keeps the passphrase", rf_pass() == HAM_PASS)
+        c.close()
+    finally:
+        ham_done(tnc, tmp, proc)
     return ok
 
 
@@ -24058,7 +24214,7 @@ ORDER_NAMES = [
     "test_sysop_burst", "test_sysop_burst_wrong",
     # The staff password that cannot be exhausted (1.3.0): on a copy.
     "test_sysop_spill_hold",
-    "test_lurk_reads_as_hangup",
+    "test_lurk_reads_as_hangup", "test_drop_after_lurk",
     "test_config_parser_rules", "test_config_guards", "test_config_semicolon", "test_config_token_length", "test_config_info_page_note", "test_photos_config",
     "test_config_timezone", "test_config_tz_bad", "test_config_cycle_numbers", "test_config_silent",
     "test_config_sd_plugin",
@@ -24118,6 +24274,7 @@ ORDER_NAMES = [
     "test_config_pin_holders", "test_config_forums_grow", "test_config_warn_levels",
     "test_ham_guest", "test_ham_login", "test_ham_wrong", "test_ham_hangup_strikes",
     "test_ham_lossy", "test_ham_tnc2", "test_ham_lines_full", "test_ham_beacon", "test_ham_pass_row",
+    "test_ham_pass_refused_save", "test_ham_beside_serial",
     "test_serial", "test_serial_line", "test_serial_line_dcd", "test_serial_line_local", "test_serial_line_xoff",
     "test_serial_line_staff_count",
     "test_motd", "test_idle_login", "test_busy",

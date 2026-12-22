@@ -51,10 +51,17 @@ static_assert(BBS_MAX_NODES < 16, "a stream line's node mask is a bit per node i
 // lineReserve: a node kept for a stream line. Only caller nodes: the sysop
 // node and the busy line are never a stream line's to keep.
 // ---------------------------------------------------------------------------
-void Bbs::lineReserve(uint8_t node, bool on) {
+void Bbs::lineReserve(uint8_t node, bool on, cline::Kind who) {
     if (node < 1 || node > BBS_MAX_NODES) return;
     const uint16_t bit = static_cast<uint16_t>(1u << node);
-    reserved_ = static_cast<uint16_t>(on ? (reserved_ | bit) : (reserved_ & ~bit));
+    uint16_t& mine = who == cline::Kind::Rf ? keptRf_ : keptSerial_;
+    mine = static_cast<uint16_t>(on ? (mine | bit) : (mine & ~bit));
+    // One mask for both let either let go of a node the other still kept.
+    reserved_ = static_cast<uint16_t>(keptRf_ | keptSerial_);
+}
+
+uint16_t Bbs::lineKept(cline::Kind who) const {
+    return who == cline::Kind::Rf ? keptSerial_ : keptRf_;
 }
 
 // ---------------------------------------------------------------------------

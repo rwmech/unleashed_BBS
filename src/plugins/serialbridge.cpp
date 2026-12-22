@@ -171,7 +171,7 @@ void readKey(void* ctx, const char* key, const char* value) {
     else if (!strcmp(key, "line_hangup")) g_hang = pick(value, kHangs, 3, HANG_IDLE);
     else if (!strcmp(key, "line_pin"))    g_sig  = static_cast<int>(n);
     else if (!strcmp(key, "line_active")) g_activeHigh = pick(value, kActive, 2, 0) == 1;
-    else if (!strcmp(key, "line_local"))  g_localSet = *value ? (ieq(value, "yes") ? 1 : 0) : -1;
+    else if (!strcmp(key, "line_local"))  g_localSet = static_cast<int8_t>(ieq(value, "yes") ? 1 : ieq(value, "no") ? 0 : -1);
     else if (!strcmp(key, "line_idle"))   g_idleMin = n >= 1 && n <= 60 ? static_cast<uint8_t>(n) : 10;
     else if (!strcmp(key, "line_node"))   g_node = n >= 1 && n <= BBS_MAX_NODES ? static_cast<uint8_t>(n)
                                                                                 : BBS_MAX_NODES;
@@ -567,6 +567,15 @@ bool startLine(Bbs& bbs) {
         plat::serialClose(kPort);
         return false;
     }
+    // A node the radio keeps is not this line's to take: the next one down.
+    // It happens when the radio was already up as this line was switched on;
+    // at boot this line starts first and the radio steps round it.
+    const uint16_t radio = bbs.lineKept(cline::Kind::Serial);
+    const uint8_t asked = g_node;
+    while (g_node > 1 && (radio & (1u << g_node))) --g_node;
+    if (g_node != asked)
+        plat::log("serial: node %u is the radio's, so the line is on node %u",
+                  static_cast<unsigned>(asked), static_cast<unsigned>(g_node));
     const bool on = g_line.open() && (g_line.node == g_node || g_line.node == 0);
     if (!on) g_inHead = g_inLen = 0;
     if (g_hang == HANG_DCD) plat::serialCtlIn(g_sig);
@@ -574,7 +583,7 @@ bool startLine(Bbs& bbs) {
     g_line.kind  = cline::Kind::Serial;
     g_line.flags = isLocal() ? cline::F_LOCAL : 0;
     snprintf(g_line.name, sizeof(g_line.name), "%s", "Serial");
-    bbs.lineReserve(g_node, true);
+    bbs.lineReserve(g_node, true, cline::Kind::Serial);
     g_running = true;
     g_xoff    = false;
     g_lastPoll = 0;
@@ -652,7 +661,7 @@ void stop() {
             g_in = nullptr;
             g_inHead = g_inLen = 0;
         }
-        Bbs::instance().lineReserve(g_node, false);
+        Bbs::instance().lineReserve(g_node, false, cline::Kind::Serial);
         g_running = false;
     }
     plat::serialClose(kPort);
@@ -705,6 +714,7 @@ constexpr char kModeList[]   = "bridge|caller";
 constexpr char kFlowList[]   = "none|xonxoff|rtscts";
 constexpr char kHangList[]   = "idle|dcd|dtr";
 constexpr char kActiveList[] = "low|high";
+constexpr char kLocalList[]  = "auto|yes|no";
 
 const PluginSetting kSettings[] = {
     { "rx",     "RX pin", PS_PIN,   0, BBS_GPIO_MAX, 2, "The device's TX goes here.", nullptr, "RX GPIO",
@@ -732,8 +742,8 @@ const PluginSetting kSettings[] = {
       "Hang-up by", "Idle: a key calls, idle ends it. DCD: carrier on the pin. DTR: the board's." },
     { "line_pin", "Line pin", PS_PIN, -1, BBS_GPIO_MAX, 2, "DCD in, or the board's DTR out.", nullptr,
       "DCD or DTR GPIO", "DCD in (34 to 39 need an outside pull-up), or the board's DTR out." },
-    { "line_local", "Local", PS_YESNO, 0, 0, 3, "No for a modem anyone can dial.", nullptr,
-      "Counts as local", "Yes: physical access. No: a modem. Unset: yes only when the hang-up is idle." },
+    { "line_local", "Local", PS_CYCLE, 0, 0, 4, "Auto: only if hang-up is idle.", kLocalList,
+      "Counts as local", "Yes: physical access. No: a modem. Auto: yes only when the hang-up is idle." },
     { "line_active", "Active", PS_CYCLE, 0, 0, 4, "Low through a MAX3232.", kActiveList,
       "Signal active", "Low behind a MAX3232-class shifter, which inverts RS-232's levels." },
     { "line_idle", "Idle min", PS_NUM, 1, 60, 2, "No key this long: hang up.", nullptr,
@@ -758,7 +768,7 @@ void setting(const char* key, char* out, size_t n) {
     else if (!strcmp(key, "line_hangup")) snprintf(out, n, "%s", kHangs[g_hang]);
     else if (!strcmp(key, "line_pin"))    snprintf(out, n, "%d", g_sig);
     else if (!strcmp(key, "line_active")) snprintf(out, n, "%s", kActive[g_activeHigh ? 1 : 0]);
-    else if (!strcmp(key, "line_local"))  snprintf(out, n, "%s", isLocal() ? "yes" : "no");
+    else if (!strcmp(key, "line_local"))  snprintf(out, n, "%s", g_localSet < 0 ? "auto" : g_localSet ? "yes" : "no");
     else if (!strcmp(key, "line_idle"))   snprintf(out, n, "%u", static_cast<unsigned>(g_idleMin));
     else if (!strcmp(key, "line_node"))   snprintf(out, n, "%u", static_cast<unsigned>(g_node));
     else if (!strcmp(key, "rx"))     snprintf(out, n, "%d", g_rx);

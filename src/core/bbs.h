@@ -497,7 +497,12 @@ public:
     // lineReserve: keep a caller node for a stream line, off telnet and SSH,
     // from a producer's start to its stop. A node with a caller on it is
     // kept from the moment that caller leaves.
-    void     lineReserve(uint8_t node, bool on);
+    // who keeps it: the serial line and the radio each let go only of their
+    // own.
+    void     lineReserve(uint8_t node, bool on, cline::Kind who);
+    // lineKept: the nodes the OTHER kind of line keeps, for a producer to
+    // step round when it picks its own.
+    uint16_t lineKept(cline::Kind who) const;
     // setRadioThirdParty: the ham plugin's switch (1.3.0). Off keeps the
     // room, mail and the forums, where callers off the air write, from
     // radio callers.
@@ -752,6 +757,12 @@ private:
     uint8_t addRadioFields(Session& s, uint8_t n);
     bool checkRadioFields(Session& s);
     static void copyRadio(const Session& s, UserRec& to);
+    static void setEdit(Session& s, const UserRec& from);
+    // offAir: words of a caller who is not on the radio may not go out to
+    // one who is (the third-party switch, off).
+    bool offAir(const Session& from, const Session& to) const {
+        return !rfThirdParty_ && to.term.radio() && !from.term.radio();
+    }
 #else
     // No radio on this board: the hooks stay, and cost nothing.
     void rfStart(Session&, uint32_t) {}
@@ -761,6 +772,8 @@ private:
     uint8_t addRadioFields(Session&, uint8_t n) { return n; }
     bool checkRadioFields(Session&) { return true; }
     static void copyRadio(const Session&, UserRec&) {}
+    static void setEdit(Session& s, const UserRec& from) { s.edit = from; }
+    bool offAir(const Session&, const Session&) const { return false; }
 #endif
     bool rfThirdParty_ = true;       // the ham plugin's third-party switch
     // lineDrop: l.drop at the core's pass, ended() included (line.h).
@@ -770,6 +783,7 @@ private:
     // sysop on it), one of the nodes it was opened on first.
     Session* freeNode(const cline::Line* stream = nullptr);
     uint16_t reserved_ = 0;          // bit n: node n is a stream line's
+    uint16_t keptSerial_ = 0, keptRf_ = 0;   // and whose (lineReserve)
 #if BBS_HAS_SSH
     // SSH (1.1.2): the settle's sniff, the handoff, the link's input, the
     // wait while the SSH task logs the caller in, the account check it asks

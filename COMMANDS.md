@@ -842,7 +842,7 @@ line_flow = none      ; none | xonxoff | rtscts
 line_rts = -1         ; rtscts: the board's RTS out and CTS in
 line_cts = -1
 line_idle = 10        ; minutes with no key before the line hangs up (1 to 60)
-line_local = yes      ; counts as the board's own network; unset: only when line_hangup is idle
+line_local = auto     ; yes, no, or auto: the board's own network only when line_hangup is idle
 ```
 
 - **How a call starts and ends.** `idle`: the first key on a quiet line
@@ -861,7 +861,7 @@ line_local = yes      ; counts as the board's own network; unset: only when line
 - **Local.** A line you can only reach by sitting at it counts as the
   board's own network: the published default sysop password works from it,
   the first-boot setup is offered on it, and `BYE <password>` takes the
-  sysop node as from the LAN. With no `line_local` line that is so only when
+  sysop node as from the LAN. With `line_local = auto`, as shipped, that is so only when
   `line_hangup` is `idle`: `dcd` and `dtr` mean a modem, which anybody can
   dial, so say `line_local = yes` for a terminal wired that way. Either way three wrong staff passwords in fifteen minutes refuse
   staff on the line for the rest of the fifteen, since a line has no

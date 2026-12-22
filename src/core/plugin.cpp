@@ -521,6 +521,14 @@ uint32_t changed() {
     return mask;
 }
 
+uint32_t kept() {
+    const uint32_t moved = changed();
+    uint32_t mask = 0;
+    for (uint8_t i = 0; i < count() && i < 32; ++i)
+        if (running(i) && (kPlugins[i]->info.flags & PF_KEEP) && !(moved & (1u << i))) mask |= 1u << i;
+    return mask;
+}
+
 void stopAll(uint32_t mask) {
     for (uint8_t i = 0; i < count(); ++i) {
         if (!(mask & (1u << i))) continue;

@@ -132,6 +132,10 @@ enum PluginFlag : uint8_t {
     // hook called more often. The rule for tick() does not change: never
     // block, and at this rate do even less.
     PF_FAST  = 16,
+    // A save of somebody else's page, or a restore, does not restart it: only a
+    // change to its own section does (1.3.0). For a plugin that reads no core
+    // setting and whose restart costs people their calls, as the radio's does.
+    PF_KEEP  = 32,
 };
 
 struct PluginInfo {
@@ -461,6 +465,8 @@ void stopAll(uint32_t mask = kAll);
 // what they last started on (1.1.2). A CONFIG save restarts the page's own
 // plugin and these, so a section edited any other way is not left stale.
 uint32_t changed();
+// kept: the running PF_KEEP plugins whose own section has not changed.
+uint32_t kept();
 
 // tick: call from the BBS loop
 void tick(uint32_t now);

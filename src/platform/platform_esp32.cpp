@@ -879,6 +879,11 @@ bool serialOpen(uint8_t port, int rxPin, int txPin, uint32_t baud, uint8_t bits,
 
 void serialClose(uint8_t port) {
     if (port >= kSerialPorts || !g_serialOpen[port]) return;
+    // What is in the FIFO goes out first: the radio's last frames say the
+    // links are closed, and a station that never hears one retries for
+    // minutes. At most 128 bytes, capped for a line held off by its CTS.
+    // Only at a stop, never on a caller's pass.
+    uart_wait_tx_done(static_cast<uart_port_t>(port), pdMS_TO_TICKS(100));
     uart_driver_delete(static_cast<uart_port_t>(port));
     g_serialOpen[port] = false;
     // The flow pins go back to plain GPIOs: the matrix keeps them on the

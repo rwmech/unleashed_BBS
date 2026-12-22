@@ -92,6 +92,9 @@ uint8_t whoKeys(const Session& s, uint8_t kind[2], uint32_t key[2]) {
         key[0]  = fnv(s.user);
         return 1;
     }
+    // A caller on a stream line has no address, and 0 would be one guest's
+    // budget shared by every station on the air (1.3.0).
+    if (s.line) { kind[0] = WHO_GUESTNAME; key[0] = fnv(s.user); return 1; }
     kind[0] = WHO_ADDR;      key[0] = s.ipAddr;
     kind[1] = WHO_GUESTNAME; key[1] = fnv(s.user);
     return 2;

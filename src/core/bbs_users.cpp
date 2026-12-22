@@ -478,7 +478,7 @@ void Bbs::formSave(Session& s, uint32_t now) {
             cur.level  = wantLevel;
             cur.land   = landValue(s.landBuf);
             if (*s.pwA) users::setPassword(cur, s.pwA);
-            s.edit = cur;
+            setEdit(s, cur);
             users::Result r = adding ? users::add(cur) : users::update(s.origHandle, cur);
             if (r == users::Result::Exists) { s.form.fail(0, "That handle is taken", t, tl); return; }
             if (r == users::Result::Full)   { s.form.fail(0, "max_users reached", t, tl); return; }

@@ -3583,7 +3583,7 @@ void Bbs::cmdPage(Session& s, const char* arg) {
         return;
     }
     bool hidden = !to->visible || to->lurk;
-    if (to->dnd || hidden) {
+    if (to->dnd || hidden || offAir(s, *to)) {
         char buf[40];
         snprintf(buf, sizeof(buf), "Node %s is not taking pages.", nodeName(*to).t);
         t.color(tl, Color::LightRed);

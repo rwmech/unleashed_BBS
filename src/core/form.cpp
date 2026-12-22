@@ -746,7 +746,10 @@ Form::Res Form::keyLine(int k, Term& t, Timeline& tl) {
                 f.buf[0] = '\0';
                 f.flags  = static_cast<uint8_t>(f.flags & ~FF_REPLACE);
             }
-            else { strncpy(f.buf, in_, f.cap); f.buf[f.cap] = '\0'; }
+            else {
+                strncpy(f.buf, in_, f.cap); f.buf[f.cap] = '\0';
+                f.flags = static_cast<uint8_t>(f.flags & ~FF_REPLACE);   // typed, whatever it says
+            }
         }
         wipe();
         if (typed) changed(focus_, t, tl);               // before the next field is asked

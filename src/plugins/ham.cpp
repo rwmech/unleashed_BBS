@@ -451,11 +451,15 @@ bool start(Bbs& bbs) {
     g->eng.begin(c, h, g->conns, links, g->rings, ringCap);
 
     // The top cfg().lines caller nodes are radio's: off telnet and SSH.
+    // Round the serial caller line's node, if it has one.
     g->nodes = 0;
-    for (uint8_t k = 0; k < cfg().lines; ++k) {
-        const uint8_t node = static_cast<uint8_t>(BBS_MAX_NODES - k);
-        bbs.lineReserve(node, true);
+    const uint16_t taken = bbs.lineKept(cline::Kind::Rf);
+    uint8_t want = cfg().lines;
+    for (uint8_t node = BBS_MAX_NODES; node >= 1 && want; --node) {
+        if (taken & (1u << node)) continue;
+        bbs.lineReserve(node, true, cline::Kind::Rf);
         g->nodes = static_cast<uint16_t>(g->nodes | (1u << node));
+        --want;
     }
     bbs.setRadioThirdParty(cfg().third);
 
@@ -484,7 +488,8 @@ void stop() {
         if (g->eng.busy(i)) g->eng.disconnect(i, now, true);
     }
     txPump();                                      // the DISCs, as far as the UART takes them
-    for (uint8_t k = 0; k < cfg().lines; ++k) bbs.lineReserve(static_cast<uint8_t>(BBS_MAX_NODES - k), false);
+    for (uint8_t node = 1; node <= BBS_MAX_NODES; ++node)
+        if (g->nodes & (1u << node)) bbs.lineReserve(node, false, cline::Kind::Rf);
     bbs.setRadioThirdParty(true);
     tncClose();
     freeState();
@@ -688,7 +693,7 @@ const Command kCommands[] = {
 }  // namespace
 
 extern const Plugin kHamPlugin = {
-    { kName, "Packet radio", "1.0", 12288, 0, static_cast<uint8_t>(PF_CORE | PF_FAST),
+    { kName, "Packet radio", "1.0", 12288, 0, static_cast<uint8_t>(PF_CORE | PF_FAST | PF_KEEP),
       PlugLevel::All, PlugLevel::All, PlugLevel::Staff },
     start,
     stop,

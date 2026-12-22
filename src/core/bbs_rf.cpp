@@ -447,11 +447,12 @@ bool Bbs::checkRadioFields(Session& s) {
                 return false;
             }
         }
-    } else {
-        s.edit.rfPass[0] = '\0';                    // no call, no passphrase
     }
+    // No call means no passphrase, but copyRadio does that at the write:
+    // emptied here, a save refused for some other row and then made with the
+    // call typed back in lost the passphrase without a word.
     const int8_t pi = fieldFor(s, s.edit.rfPass);
-    if (pi >= 0 && s.edit.rfPass[0] && !rfUntouched(s, pi)) {
+    if (pi >= 0 && call[0] && s.edit.rfPass[0] && !rfUntouched(s, pi)) {
         const size_t len = strlen(s.edit.rfPass);
         bool clean = true;
         for (const char* p = s.edit.rfPass; *p; ++p)
@@ -468,9 +469,19 @@ void Bbs::copyRadio(const Session& s, UserRec& to) {
     if (fieldFor(s, s.edit.callsign) < 0) return;
     snprintf(to.callsign, sizeof(to.callsign), "%s", s.edit.callsign);
     const int8_t pi = fieldFor(s, s.edit.rfPass);
-    if (pi >= 0 && rfUntouched(s, pi)) return;       // still the stars: the one in the file stands
-    if (pi >= 0 || !s.edit.callsign[0])
+    if (!s.edit.callsign[0]) memset(to.rfPass, 0, sizeof(to.rfPass));
+    else if (pi >= 0 && !rfUntouched(s, pi))         // still the stars: the one in the file stands
         snprintf(to.rfPass, sizeof(to.rfPass), "%s", s.edit.rfPass);
+}
+
+// setEdit: the record about to be written, back into the form's buffers,
+// which stay on screen if the write is refused. The passphrase row goes back
+// to its stars rather than showing what was read from the file.
+void Bbs::setEdit(Session& s, const UserRec& from) {
+    const int8_t pi = fieldFor(s, s.edit.rfPass);
+    const bool stars = pi >= 0 && rfUntouched(s, pi);
+    s.edit = from;
+    if (stars) snprintf(s.edit.rfPass, sizeof(s.edit.rfPass), "%s", kRfMask);
 }
 
 #endif  // BBS_HAS_HAM
