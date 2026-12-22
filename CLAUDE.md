@@ -2472,7 +2472,59 @@ this tree.
   - **ham radio**, below.
   - **ZMODEM** (Rob, 2026-09-29: "lets make this a 1.3 feature"), on every board. Space is not the limit: a file-backed sender answers ZRPOS by seeking and resending, so it needs no retransmit window (PLAN-FILES.md Phase 7's buffer concern does not apply); share the XMODEM engine's 1 KB block buffer in a union (one transfer board-wide), estimated a few hundred bytes of static DRAM, which fits the ESP32-CAM's 2,720; code estimated 8-15 KB against 175 KB free on the ESP32-CAM's slot. The real work is streaming through the caller's timeline (IAC doubling plus ZDLE), ZRPOS resume and the ZCRCW/ZCRCQ handshakes; test against lrzsz and SyncTERM, never only a client written beside it. Have `optimize` measure the union's static delta on the ESP32-CAM build before building. **Measured/estimated in internal/fidonet-zmodem-2026-09-29.md:** 30-60 bytes static, 8-11 KB flash (the XMODEM engine is 1,188 bytes); spec 9.1 confirms ZRPOS just resets the sender's offset. **A core change it needs that was not in the plan:** a socket is read only while `BBS_RX_ROOM` (2,600 of 3,072) is free, so a streaming sender would never hear the receiver's ZRPOS; a transfer must keep reading its socket while its output is full. About 2.8x on a long link, capped by the 2,880-byte TCP send window.
 - **FidoNet, decided by Rob 2026-09-29** (from internal/fidonet-zmodem-2026-09-29.md): **build it, 1.4.0**, after forum phase 0; ~~a core plugin~~ **a gateway sat** (Rob, the same day, reversing the core-plugin choice: extras go on sats). The sat runs binkp, packets, ARCmail, dupes and the hub polls, joining the router's Wi-Fi beside ESP-NOW (camsat never joins Wi-Fi, so that is new sat-side work), so untrusted packet parsing, the ~43 KB inflate heap and the outbound socket stay off the board. The board gets a generic **external-post link family** (a post in, a local post out: author, origin, subject, body, message id, reply id), designed so board linking, the superchat and the routing middleware reuse it; the features sat's EVENT/PUBLISH/GRANT cannot carry posts. Forum phase 0 and foreign-author storage stay board work; the board still needs a card. One FTN address per board if a sat is ever shared. **fsxNet first** (poll-only nodes accepted; the sysop's real name goes in its nodelist; applying is an emailed form). Phase 1: one uplink, binkp outbound polls, raw .PKT (ARCmail bundles in phase 2: inflate needs ~43 KB heap), one echo in and out, netmail into a sysop-only forum (`MailRec` is frozen at 564), about 250 bytes static and 20-26 KB flash (estimate). No forum format migration: a foreign author is one reserved author id plus a 20-character name; full name, FTN address, MSGID and REPLY are 0x01 lines at the head of the body; our MSGIDs are computed. binkp and announce take turns for the outbound socket. Still Rob's: posting rules for linked forums (accounts only, a warning line, a daily cap) and whether to fold to ASCII on import or wait for per-terminal charset in the reader. FidoNet proper needs Zone Mail Hour, so there the board is a point.
-- **Ham radio, the settled design (Rob, 2026-09-29), for 1.3.0.**
+- **1.3.0 is being integrated on rel-1.3.0 (2026-12-22), from five lanes.**
+  Each lane's report is in release-prep/lanes-1.3.0/. Host-tested only.
+  - **A: stream caller lines** (`src/core/line.h`, `bbs_line.cpp`) and the
+    serial caller line, a mode of the serial plugin. A producer on the loop
+    opens a session on a node it reserves; telnet and SSH never get that node.
+  - **B: packet radio** (HAM.md), below.
+  - **C: security and small fixes**, the staff counter that cannot be
+    exhausted among them. **Its cost, for Rob to accept: an attacker can keep remote
+    staff elevation held while the attack lasts.** They cannot raise the guess
+    rate, the LAN still elevates, and no ban is lifted.
+  - **D: the network stack made visible**, and the HQ theory corrected (above).
+  - **E: themes**, and a check that every CONFIG label and note fits.
+  - What the merge settled, worth keeping:
+    - **"Is this caller local" is `localCaller(s)`, never `localAddr(s.ip)`.**
+      A stream line's `ip` is its name. Lane C asked by address in three
+      places and lane A had just made that wrong; no conflict marked two of
+      them. `Bbs::staffHeld(s, now)` is the one test for the hold.
+    - **A test lane has to be in ORDER_NAMES or no full run ever runs it.**
+      The eight ham tests passed under `--only=ham` and were in no group a
+      full run walks. Nothing warns.
+    - **Component versions are pinned exactly in idf_component.yml**, not by a
+      committed lock file, which names one chip target and would be rewritten
+      at every switch of board. `^1.4.0` had moved mDNS from 1.13.1 to 1.16.1
+      on a fresh checkout, and every lane read its 7 KB as its own growth.
+      Diff the symbols before blaming a size on a change.
+    - **`BBS_HAS_HAM` is 0 on the AI-Thinker ESP32-CAM**: no pins for a TNC,
+      and the two account fields cost 324 bytes there (27 bytes of UserRec in
+      twelve `Session::edit`s) out of about 2,000 left.
+    - `line_local` unset is local only when a key starts the call: carrier
+      detect and DTR mean a modem, and a modem is anybody with a phone.
+  - **Open, and Rob's: the board does nothing at all without a network.**
+    `bbsTask` waits for Wi-Fi or Ethernet before `Bbs::begin`, so a TNC or a
+    terminal on a serial line is dead on a board with no router in range,
+    which is exactly where a radio board might be. The listener does not need
+    a network to bind, so the wait could end early when a stream line is on.
+- **Ham radio as built (2026-12-22), superseding the chain below.** Rob has
+  two RS-232 TNCs, so **the Pi is gone**: radio, TNC, MAX3232, UART1, and the
+  board runs AX.25 2.0 itself over KISS (`kiss.*`, `ax25.*`, pure and unit
+  tested). Several callsigns share one TNC; ham lines (0 to 4) are nodes 10
+  down. The TNC's own command mode is the fallback if KISS misbehaves on a
+  real one, and is not built. Lessons:
+  - **A frame's length is fixed when it is first cut**, so a resend of an N(S)
+    carries the same bytes; output gathered since must wait for the next one.
+  - **Each passphrase question is a lockout strike when it is asked**, and a
+    right answer clears it. Counting the answer let a caller hang up on a
+    question they could not answer and be asked another five letters free.
+  - AX.25 has no authentication: a spoofed SABM resets a logged-in link and
+    joins its session. Hence no staff, PASSWORD or PROFILE over radio.
+  - `tools/fake_tnc.py` enforces the spec on every frame the board sends.
+    There was no second opinion: no AX.25 in WSL's kernel, no Direwolf here.
+    The first real proof is Rob's bench.
+- **Ham radio, the settled design (Rob, 2026-09-29), for 1.3.0.** The login,
+  the guests and the limits stand; the chain is superseded above.
   - **The chain:** radio -> Digirig -> OPi (Direwolf, linbpq and a thin gateway service) -> an ESP32 docking radio on USB -> ESP-NOW -> the board.
   - **One account database, the board's. Accounts are created only over telnet or SSH.**
     - An account with a callsign sets an RF passphrase in PROFILE, shown only for ham accounts and stored readable: it crosses the air in plain text, and the challenge needs single characters.
@@ -3860,7 +3912,23 @@ this tree.
       twenty bytes. So the thing that accumulates is invisible to every
       figure SYS prints, which is why six hours of the board's own telemetry
       looked perfect while it was crawling.
-    - **So the suspect is lwIP's static pools** (pbufs, PCBs, netconns):
+    - **WRONG, and corrected 2026-12-22 (1.3.0-net.1): lwIP has no static
+      pools in this build.** `MEM_LIBC_MALLOC` and `MEMP_MEM_MALLOC` are both
+      1 in the IDF's own lwipopts.h, so all of it is heap, and on an S3
+      PSRAM first (`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`). SYS's heap row
+      was internal RAM only, so HQ's flat 56 KB ruled out nothing: whatever
+      piled up was in memory SYS never printed. Every failure path was then
+      audited (refusals, detection, SSH, announce, portmap, the backup
+      window) and hammered by a host test, and **no socket leaks**. The
+      leading mechanism now, inferred and not measured: a received packet
+      lwIP still holds pins one of the Wi-Fi driver's 16 receive buffers, and
+      when they are gone the radio drops everything, ping included. SYS has
+      `Sockets`, `TCP` and `Rx held` for it, HARDWARE has `PSRAM low`, and the
+      console logs `net:` lines; `Rx held` near 16 on a lagging HQ would
+      settle it. If all three are flat while it lags, look at mDNS, whose
+      task runs under the SSH task's priority with a 16-packet queue nothing
+      shows. The paragraph below is the superseded theory.
+    - So the suspect was lwIP's static pools (pbufs, PCBs, netconns):
       fixed arrays, not heap allocations, so a leak there shows in neither
       `Heap free` nor `Heap low`; exhausting them drops and delays packets
       on core 0 while the loop on core 1 reports zero slow passes; and only
