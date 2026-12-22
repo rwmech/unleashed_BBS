@@ -378,6 +378,12 @@ char     g_away[kSlots][kAwayMax + 1] = {};    // away note, empty when here
 // once). Cleared by any key the editor does take, so backspacing and
 // carrying on rings again at the new ceiling.
 bool     g_fullRang[kSlots] = {};
+// g_shown (1.3.0): what the room was last told about each slot, so that
+// going invisible reads as leaving and coming back as joining, exactly the
+// lines a real logoff and a real join print. 1 shown, 0 hidden, 0xFF not in
+// the room (start() fills it). A lurking sysop still RECEIVES every line;
+// only what the others are told changes. 12 bytes.
+uint8_t  g_shown[kSlots];
 
 // Sticky private: every ordinary line goes to this node until /p* ends it.
 // 0xFF is off. DDial had /Pn* for the same reason it is wanted here: "/p 3 "
@@ -991,12 +997,20 @@ void post(const char* text, const Session* from) {
     }, skip);
 }
 
-uint8_t roomCount() {
-    uint8_t n = 0;
+// seen: what the outside can see (1.3.0). LURK clears visible as well, so
+// visible alone would do; lurk is asked too so the two cannot drift.
+bool seen(const Session& s) { return s.visible && !s.lurk; }
+
+// roomCount: the room as `me` sees it. Others who are invisible are not
+// counted (1.3.0), or "3 here" over a list of two would give a lurker away;
+// `me` always is, since they know they are here.
+uint8_t roomCount(const Session* me) {
+    struct Ctx { const Session* me; uint8_t n; } c = { me, 0 };
     Bbs::instance().eachSession([](void* ctx, Session& s) {
-        if (joined(s)) ++(*static_cast<uint8_t*>(ctx));
-    }, &n);
-    return n;
+        Ctx* c = static_cast<Ctx*>(ctx);
+        if (joined(s) && (&s == c->me || seen(s))) ++c->n;
+    }, &c);
+    return c.n;
 }
 
 // ---------------------------------------------------------------------------
@@ -1943,11 +1957,15 @@ void leave(Session& s, const char* why) {
     wipeInput(s);                                            // drop the chat input line
     g_sticky[slotOf(s)] = 0xFF;                              // their own private mode goes with them
     bbs.release(s);                                          // the prompt starts its own line
-    post(line, &s);
+    // Somebody the room was told had left (LURK, HIDE: 1.3.0) leaves quietly.
+    const bool tell = g_shown[slotOf(s)] == 1;
+    g_shown[slotOf(s)] = 0xFF;
+    if (tell) post(line, &s);
     partnerGone(s.id);                                       // and anyone talking only to them is let back
 }
 
 void roster(Session& s);          // defined with /s, used on the way in
+void announceJoin(Session& s);    // defined after join
 
 // join: into the room. stick and say are the sysop page's (1.1.0): the node
 // this caller is put here to talk to, and the line that says so, printed
@@ -1977,12 +1995,12 @@ void join(Bbs& bbs, Session& s, uint8_t stick = 0xFF, const char* say = nullptr)
     if (bbs.showScreen(s, "chatin")) t.nl(tl);
     mark(s);
     t.color(tl, g_cRoom);
-    snprintf(line, sizeof(line), "%.19s: %u here. /s who, /q quits.", g_room, roomCount());
+    snprintf(line, sizeof(line), "%.19s: %u here. /s who, /q quits.", g_room, roomCount(&s));
     // At 40 a room name past 4 characters wrapped it (1.2.1): the short form
     // when the long one does not fit, 39 with the marker for a 19 character
     // name and 10 here. The roster under it says who.
     if (sizeof(kMark) - 1 + strlen(line) > Bbs::instance().rowWidth(s))
-        snprintf(line, sizeof(line), "%.19s (%u). /q quits.", g_room, roomCount());
+        snprintf(line, sizeof(line), "%.19s (%u). /q quits.", g_room, roomCount(&s));
     t.text(tl, line);
     t.nl(tl);
 
@@ -2015,7 +2033,16 @@ void join(Bbs& bbs, Session& s, uint8_t stick = 0xFF, const char* say = nullptr)
 
     armInput(s);
 
-    char me[32];
+    // An invisible arrival (a lurking sysop) is not announced (1.3.0): to
+    // the room it has not happened, and SHOW later says "joined" instead.
+    g_shown[slotOf(s)] = seen(s) ? 1 : 0;
+    if (seen(s)) announceJoin(s);
+}
+
+// announceJoin: the room's arrival line and its bell, for a real join and
+// for SHOW, which must read the same (1.3.0).
+void announceJoin(Session& s) {
+    char line[80], me[32];
     tag(s, me, sizeof(me));
     snprintf(line, sizeof(line), "*** %.28s joined", me);
     post(line, &s);
@@ -2037,6 +2064,7 @@ void roster(Session& s) {
     Bbs::instance().eachSession([](void* ctx, Session& o) {
         Session* me = static_cast<Session*>(ctx);
         if (!joined(o)) return;
+        if (&o != me && !seen(o)) return;    // invisible to the room (1.3.0)
         char who[32], row[64];
         tag(o, who, sizeof(who));
         const char* away = g_away[slotOf(o)];
@@ -2044,7 +2072,7 @@ void roster(Session& s) {
                  away[0] ? " away: " : "", away);
         showLine(*me, row, false);
     }, me);
-    snprintf(line, sizeof(line), "%u in %.19s", roomCount(), g_room);
+    snprintf(line, sizeof(line), "%u in %.19s", roomCount(&s), g_room);
     mark(s);
     s.term.color(s.tl, g_cRoom);
     s.term.text(s.tl, line);
@@ -2401,7 +2429,8 @@ bool roomCommand(Session& s, const char* p, uint32_t now) {
         tag(s, who, sizeof(who));
         snprintf(bye, sizeof(bye), "*** %.28s logged off", who);
         wipeInput(s);
-        post(bye, &s);
+        if (g_shown[slotOf(s)] == 1) post(bye, &s);         // a lurker leaves quietly (1.3.0)
+        g_shown[slotOf(s)] = 0xFF;
         Bbs::instance().logoff(s, now);
         Bbs::instance().release(s);
         return true;
@@ -3449,13 +3478,35 @@ void onLogoff(Session& s) {
     char line[80], me[32];
     tag(s, me, sizeof(me));
     snprintf(line, sizeof(line), "*** %.28s logged off", me);
-    post(line, &s);
+    // A lurker the room was already told had logged off says nothing more
+    // (1.3.0): one logoff, whichever came first.
+    if (g_shown[slot] == 1) post(line, &s);
+    g_shown[slot] = 0xFF;
     partnerGone(s.id);                      // anyone talking only to them is let back
+}
+
+// onPresence (1.3.0): SHOW, HIDE and LURK. To the room, going invisible is
+// exactly a logoff and coming back exactly a join: the same words, posted at
+// once as a real one is. Only a change of what the room was last told, and
+// only for somebody in it. Called at a real login and logoff as well, where
+// it finds nothing to say: onLogoff has already set the slot to 0xFF.
+void onPresence(Session& s) {
+    const uint8_t slot = slotOf(s);
+    if (slot >= kSlots || g_shown[slot] == 0xFF || !joined(s)) return;
+    const uint8_t now = seen(s) ? 1 : 0;
+    if (now == g_shown[slot]) return;
+    g_shown[slot] = now;
+    if (now) { announceJoin(s); return; }
+    char line[80], me[32];
+    tag(s, me, sizeof(me));
+    snprintf(line, sizeof(line), "*** %.28s logged off", me);
+    post(line, &s);
 }
 
 bool start(Bbs& bbs) {
     (void)bbs;
     g_index = plugins::indexOf(kName);
+    memset(g_shown, 0xFF, sizeof(g_shown));
     g_histCount = g_histNext = 0;
     g_seq = 0;
     g_histMax = kHistDef;
@@ -3749,7 +3800,7 @@ extern const Plugin kChatPlugin = {
     sizeof(kSettings) / sizeof(kSettings[0]),
     setting,
     nullptr,                 // rows: no paged list of its own
-    nullptr,                 // onPresence
+    onPresence,              // SHOW, HIDE and LURK read as leaving and joining (1.3.0)
     nullptr,                 // onBytes
     onRename,
     nullptr,                 // listDone

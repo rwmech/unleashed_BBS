@@ -86,7 +86,16 @@ void say(Term& t, Timeline& tl, Color c, const char* s) {
 // cmdShow / cmdLurk: presence for staff (dispatch and permission checks
 // come from the command table in bbs_shell.cpp)
 // ---------------------------------------------------------------------------
+//
+// 1.3.0: going invisible reads as hanging up, and coming back as calling in
+// (Rob: "This gives true 'Lurk' not just vanish"). Every other caller gets
+// exactly the line a real logoff or login posts, at once as a real one is,
+// and only when what they could see actually changed: HIDE while hidden and
+// SHOW while shown say nothing to anybody. The room does the same through
+// onPresence. A lurker still receives everything; only what others are
+// told changes.
 void Bbs::cmdShow(Session& s, bool show) {
+    const bool was = s.visible && !s.lurk;
     if (show) {
         s.visible = true;
         s.lurk    = false;
@@ -96,15 +105,44 @@ void Bbs::cmdShow(Session& s, bool show) {
         s.visible = false;
         say(s.term, s.tl, Color::Cyan, "You are hidden from WHO.");
     }
-    presenceChanged(s);          // the public count just moved
+    seenChanged(s, was);
 }
 
 void Bbs::cmdLurk(Session& s) {
+    const bool was = s.visible && !s.lurk;
     s.lurk = !s.lurk;
     if (s.lurk) { s.visible = false; s.dnd = true; }
     else        { s.dnd = false; }
     say(s.term, s.tl, Color::Cyan, s.lurk ? "Lurking: hidden, pages off." : "Lurk off: still hidden, pages on.");
-    presenceChanged(s);
+    seenChanged(s, was);
+}
+
+// seenChanged: the notice and the hook, only when what others can see moved.
+void Bbs::seenChanged(Session& s, bool was) {
+    const bool now = s.visible && !s.lurk;
+    if (now == was) return;
+    if (s.loggedIn && (s.role == Role::Caller || s.role == Role::Sysop)) {
+        char msg[BBS_USER_MAX + 32];
+        if (now) {
+            arrivalText(s, msg, sizeof(msg));
+            noticeAll(s, msg, BusKind::Arrival);
+        } else {
+            leaveText(s, msg, sizeof(msg));
+            noticeAll(s, msg);
+        }
+    }
+    presenceChanged(s);          // the public count just moved
+}
+
+// arrivalText / leaveText: the ONE spelling of each line (1.3.0), shared by
+// a real login, a real logoff and SHOW, HIDE and LURK, so the two can never
+// be told apart by their words.
+void Bbs::arrivalText(const Session& s, char* out, size_t n) {
+    snprintf(out, n, "*** %s is on node %s", s.user, nodeName(s).t);
+}
+
+void Bbs::leaveText(const Session& s, char* out, size_t n) {
+    snprintf(out, n, "*** %s left node %s", s.user, nodeName(s).t);
 }
 
 // ---------------------------------------------------------------------------
@@ -571,7 +609,11 @@ bool Bbs::rowBans(Session& s) {
         // address to earn one does not get it, and a sysop looking at eight
         // bans and wondering why a ninth keeps getting in deserves that on
         // their own screen. 17 columns, inside rowTitle's width.
-        rowTitle(s, bans_.full(now) ? "Bans - table full" : "Bans");
+        // And the spill counter's hold (1.3.0), in the same title: 29
+        // columns at the longest.
+        const bool held = bans_.staffHeld(now);
+        rowTitle(s, bans_.full(now) ? (held ? "Bans - table full, staff held" : "Bans - table full")
+                                    : (held ? "Bans - remote staff held" : "Bans"));
         return true;
     }
     if (i == 1) {
@@ -598,7 +640,7 @@ bool Bbs::rowBans(Session& s) {
         if (!bans_.at(k, now, e)) continue;
         s.listIdx = static_cast<uint8_t>(k + 3);
         ipToText(e.ip, ip, sizeof(ip));
-        snprintf(buf, sizeof(buf), "%-16s %u", ip, static_cast<unsigned>((e.until - now + 59999u) / 60000u));
+        snprintf(buf, sizeof(buf), "%-16s %u", ip, static_cast<unsigned>(BanList::minutesLeft(e, now)));
         say(t, tl, Color::Grey, buf);
         t.nl(tl);
         return true;
@@ -2843,13 +2885,22 @@ void Bbs::cmdPortmap(Session& s, const char* arg) {
                 !st.external ? nullptr
                 : st.carrier ? fitNote(addr, "NOT on the internet: your carrier's", "carrier's")
                              : fitNote(addr, "on the internet", "public"));
+        // A lapsed grant (1.3.0) is shown too, in yellow: announce goes on
+        // publishing it (portmap::publishPort), and a sysop reading "ran
+        // out" above deserves to know which number the directory still has.
         if (st.port) {
             snprintf(num, sizeof(num), "%u", static_cast<unsigned>(st.port));
             statRow(s, "Telnet", num, Color::LightGreen, note("forwarded to this board", "forwarded"));
+        } else if (st.lastPort) {
+            snprintf(num, sizeof(num), "%u", static_cast<unsigned>(st.lastPort));
+            statRow(s, "Telnet", num, Color::Yellow, note("last granted; announce keeps it", "last granted"));
         }
         if (st.sshPort) {
             snprintf(num, sizeof(num), "%u", static_cast<unsigned>(st.sshPort));
             statRow(s, "SSH", num, Color::LightGreen, note("forwarded to this board", "forwarded"));
+        } else if (st.lastSshPort) {
+            snprintf(num, sizeof(num), "%u", static_cast<unsigned>(st.lastSshPort));
+            statRow(s, "SSH", num, Color::Yellow, note("last granted; announce keeps it", "last granted"));
         }
         if (st.held) {
             // A UPnP router that would only make a mapping with no expiry
@@ -3310,6 +3361,15 @@ bool Bbs::configSave(Session& s, char* err, size_t errLen) {
             s.form.fail(i, "No ; here: it ends the value", s.term, s.tl);
             return false;
         }
+        // The plugin's own rule for the row (PluginSetting::check, 1.3.0).
+        if (!core) {
+            const PluginSetting* ps = cfgSetting(f.key);
+            char why[80];
+            if (ps && ps->check && !ps->check(v, why, sizeof(why), s.term.cols() >= 80)) {
+                s.form.fail(i, why, s.term, s.tl);
+                return false;
+            }
+        }
         // The sysop's account (1.1.0): an account that exists and is not
         // retired, written in the file's own spelling with its id beside it.
         // Emptied, the id goes to 0 and the last account to elevate stands in.
@@ -3668,6 +3728,22 @@ void Bbs::configSubOpen(Session& s, uint8_t field, uint32_t now) {
         uint8_t cap = p.cap < sizeof(g_subBuf[0]) - 1 ? p.cap
                                                       : static_cast<uint8_t>(sizeof(g_subBuf[0]) - 1);
         addField(s, n, Form::pick(s.term, p.label, p.wide), g_subBuf[i], cap, flags, choices);
+    }
+    // An information page's form holds its title and its readers, and the
+    // text is written with the composer at the prompt (1.3.0, Rob in INFO
+    // PAGE 0 on HQ: "where does the contents go?"). So the title row says
+    // where, with this page's own number. Literals, so no RAM: pages are
+    // 0 to 9 (info.cpp), and 27 characters is inside the 38 at 40.
+    if (!strcmp(comp->section, "plugin:info") && n) {
+        static const char* const kInfoNotes[10] = {
+            "INFO 0 EDIT writes the text", "INFO 1 EDIT writes the text",
+            "INFO 2 EDIT writes the text", "INFO 3 EDIT writes the text",
+            "INFO 4 EDIT writes the text", "INFO 5 EDIT writes the text",
+            "INFO 6 EDIT writes the text", "INFO 7 EDIT writes the text",
+            "INFO 8 EDIT writes the text", "INFO 9 EDIT writes the text",
+        };
+        const char* num = g_subKey + strlen(comp->prefix);
+        if (num[0] >= '0' && num[0] <= '9' && !num[1]) s.fields[0].note = kInfoNotes[num[0] - '0'];
     }
 
     char title[40];

@@ -50,23 +50,25 @@ bool sameUser(const char* a, const char* b) {
     return *a == *b;
 }
 
-// banLive: e carries a ban that has not run out. The ONE reading of `until`
-// (1.2.2): banned(), slotFor(), at() and full() each asked separately, and
-// this project's own rule from the load line is one source for a fact rather
-// than copies that have to agree.
+// banLive: e carries a ban that has not run out. The ONE reading of a ban's
+// life (1.2.2): banned(), slotFor(), at() and full() each asked separately,
+// and this project's own rule from the load line is one source for a fact
+// rather than copies that have to agree.
 //
-// `until` is a deadline, so this is only sound while an expired one is
-// retired to 0: banned() sweeps every slot for that, on every accepted
-// connection, and slotFor sweeps too. **The residual, which the sweep
-// narrows and does not close:** a board that accepts no connection at all
-// for 24.86 days reads `(int32_t)(now - until)` as negative again and the
-// ban comes back for another 24.86 days. Closing it properly means keeping
-// when the ban STARTED and asking plat::since, which moves Entry's layout
-// and BANS's minutes-left arithmetic; queued for 1.2.2 rather than done in
-// a hotfix.
+// **A start stamp, not a deadline (1.3.0).** Up to 1.2.2 this read
+// `(int32_t)(now - until) < 0`, which is "not yet" only while the two are
+// within 2^31 ms of each other, so an expired deadline nobody retired came
+// back as a ban after 24.86 days and stayed for 24.86 more. plat::since from
+// when the ban started is monotonic for the ban's whole life; the only thing
+// it cannot survive is the 32-bit clock coming all the way round (49.7 days)
+// onto a stamp still standing, and tick() retires every expired entry within
+// a second, from the loop, so none is left standing that long.
 bool banLive(const BanList::Entry& e, uint32_t now) {
-    return e.until && static_cast<int32_t>(now - e.until) < 0;
+    return e.bannedAt && plat::since(now, e.bannedAt) < BBS_BAN_MS;
 }
+
+// stamp: a time to store where 0 means "none".
+uint32_t stamp(uint32_t now) { return now ? now : 1; }
 
 } // namespace
 
@@ -75,18 +77,33 @@ bool banLive(const BanList::Entry& e, uint32_t now) {
 // ===========================================================================
 
 // banned: an active ban covers ip. **Sweeps every slot, not only ip's**
-// (1.2.2): this runs on every accepted connection and is the only clock on
-// this table that is guaranteed to run at all, and an expired deadline left
-// standing reads as a ban again after 24.86 days (see banLive). Before, a
-// banned address that never came back left its entry for ever.
+// (1.2.2): this runs on every accepted connection, and tick() runs it once a
+// second as well (1.3.0).
 bool BanList::banned(uint32_t ip, uint32_t now) {
     bool hit = false;
     for (auto& e : slots_) {
-        if (!e.until) continue;                   // no ban, or counting a window
+        if (!e.bannedAt) continue;                // no ban, or counting a window
         if (!banLive(e, now)) { e = Entry(); continue; }    // ban expired: retired here
         if (e.ip == ip) hit = true;               // on, and the sweep carries on
     }
     return hit;
+}
+
+// tick: retire what has run out, from a clock that is guaranteed to run.
+void BanList::tick(uint32_t now) {
+    banned(0, now);                               // the sweep; 0 is no address
+    for (auto& e : slots_) {
+        // A window that has run out with no ban in it is forgotten too, so
+        // its firstFail is never old enough to wrap.
+        if (e.ip && !e.bannedAt && plat::since(now, e.firstFail) > BBS_BAN_WINDOW_MS) e = Entry();
+    }
+    if (spillHeldAt_ && plat::since(now, spillHeldAt_) >= BBS_BAN_MS) {
+        spillHeldAt_ = 0;
+        spillFails_  = 0;
+        plat::log("guard: the staff password hold has run out; staff may elevate from outside again");
+    }
+    if (!spillHeldAt_ && spillFails_ && plat::since(now, spillFirst_) > BBS_BAN_WINDOW_MS) spillFails_ = 0;
+    if (fullSaid_ && plat::since(now, fullSaid_) > BBS_BAN_WINDOW_MS) fullSaid_ = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -96,68 +113,51 @@ bool BanList::banned(uint32_t ip, uint32_t now) {
 // **This used to fall back to &slots_[0], and that was a live fail-open hole**
 // (found 2026-10-05, fixed in 1.2.2). With all BBS_BAN_SLOTS carrying ACTIVE
 // bans, a ninth address earning one reset slot 0, which silently lifted a
-// real ban. Reachable in ordinary abuse rather than in theory: three wrong
-// passwords each from nine addresses inside one fifteen-minute window, 27 in
-// all, against a board whose address is published in the directory.
-//
-// It is the "guard bounding the wrong quantity" shape, and the direction is
-// what made it worth a hotfix: it failed OPEN on authority, where everything
-// else here fails shut. So the table now refuses: the ninth ban is not
-// recorded, the caller is dropped as they would be anyway, and eight real
-// bans keep standing rather than one being traded for a ninth. Raising
+// real ban. So the table refuses: the ninth ban is not recorded, and eight
+// real bans keep standing rather than one being traded for a ninth. Raising
 // BBS_BAN_SLOTS would have made it rarer without closing it.
 //
-// What has NOT changed is the common path: an empty slot first, then the
-// stalest entry no live ban is using, which is still reused freely.
+// What refusing cost, and 1.3.0 pays back: this table was the only thing
+// counting wrong staff passwords, so a full table switched the counting off
+// for everybody else. staffFail spills into one board-wide counter instead.
 // ---------------------------------------------------------------------------
 BanList::Entry* BanList::slotFor(uint32_t ip, uint32_t now) {
     // 0 is this table's empty-slot sentinel, so it cannot also be an
-    // address. Refused here rather than only being skipped in the match
-    // below: skipping stopped an existing zero entry being FOUND, and
-    // nothing stopped one being MADE, which is the same hole one step
-    // later (at() hides it, full() reads it as free, and the next address
-    // is handed the slot its ban is sitting in). No TCP peer is 0.0.0.0,
-    // but the branch next door is designing caller lines with no address
-    // at all, and a comment promising a property the code does not have
-    // has been believed here four times.
+    // address (1.2.2): refused here so that no entry is ever MADE for it.
     if (!ip) return nullptr;
     Entry* slot   = nullptr;
     Entry* empty  = nullptr;
-    Entry* oldest = nullptr;      // the stalest entry no running ban is using
+    Entry* oldest = nullptr;      // the stalest entry whose window has run out
     for (auto& e : slots_) {
         // A ban that has run out is as good as an empty slot, whoever owns
-        // it, or a table of dead bans would read as full and refuse every
-        // new one. Retired BEFORE the ip match, so nothing here depends on
-        // banned() having been called first: the address's OWN expired entry
-        // would otherwise come back with a stale deadline and fail() would
-        // read it as "already banned" and never re-ban it.
-        if (e.until && !banLive(e, now)) e = Entry();
-        // `e.ip &&`, because 0 is the empty-slot sentinel: without it an
-        // address of 0 is handed an empty slot and counted into an entry
-        // that at() hides and full() reads as free, so the next address
-        // would overwrite its ban. No TCP peer is 0.0.0.0, but this branch
-        // is designing caller lines with no address, and slotFor is now the
-        // single arbiter of who gets a slot.
+        // it. Retired BEFORE the ip match, so nothing here depends on
+        // banned() having been called first.
+        if (e.bannedAt && !banLive(e, now)) e = Entry();
         if (e.ip && e.ip == ip) { slot = &e; break; }
         if (!e.ip) { if (!empty) empty = &e; continue; }
-        // Oldest by elapsed time, not by comparing two raw stamps: firstFail
-        // is kept for a whole window and a plain `<` picks the wrong entry
-        // across the millisecond clock's wrap (the 1.2.1 rule).
-        if (!e.until && (!oldest || plat::since(now, e.firstFail) > plat::since(now, oldest->firstFail)))
+        // Oldest by elapsed time, not by comparing two raw stamps (1.2.1).
+        // **Only an entry whose window has run out** (1.3.0, code review):
+        // taking over one still counting threw its count away, so nine
+        // addresses taking each other's slots in turn kept every count under
+        // three and never earned a ban, never filled the table with bans and
+        // so never reached the spill counter either: unlimited guesses. A
+        // table of live windows is full in the sense that matters, and the
+        // failure spills.
+        if (!e.bannedAt && plat::since(now, e.firstFail) > BBS_BAN_WINDOW_MS &&
+            (!oldest || plat::since(now, e.firstFail) > plat::since(now, oldest->firstFail)))
             oldest = &e;
     }
     if (!slot) {
         slot = empty ? empty : oldest;
         if (!slot) {
             // Said at most once a ban window, not once an attempt: a refusal
-            // logged on every pass is its own lag (the 1.1.2 lesson), and the
-            // attempts that reach here come as fast as callers can connect.
+            // logged on every pass is its own lag (the 1.1.2 lesson).
             if (!fullSaid_ || plat::since(now, fullSaid_) > BBS_BAN_WINDOW_MS) {
                 char ip4[16];
                 ipToText(ip, ip4, sizeof(ip4));
-                plat::log("guard: all %d ban slots are running bans; %s is not banned (BANS says the table is full)",
+                plat::log("guard: all %d ban slots are running bans; %s is not banned (staff passwords count board-wide)",
                           static_cast<int>(BBS_BAN_SLOTS), ip4);
-                fullSaid_ = now ? now : 1;
+                fullSaid_ = stamp(now);
             }
             return nullptr;
         }
@@ -177,10 +177,6 @@ bool BanList::full(uint32_t now) const {
 // A window starts at the first thing counted in it, a failure or a held
 // answer, and both are forgotten together when it runs out.
 static void windowFrom(BanList::Entry& e, uint32_t now) {
-    // plat::since (1.2.1): aheadTake's stamp is plat::millis() (askSysop) and
-    // a fail() in the same pass passes the pass's earlier now; a plain
-    // difference read that window as 49 days old and gave the held try back,
-    // and a signed one would keep a month-old entry as fresh.
     if ((!e.fails && !e.ahead) || plat::since(now, e.firstFail) > BBS_BAN_WINDOW_MS) {
         e.fails     = 0;
         e.ahead     = 0;
@@ -188,24 +184,81 @@ static void windowFrom(BanList::Entry& e, uint32_t now) {
     }
 }
 
-bool BanList::fail(uint32_t ip, uint32_t now) {
+// count: one failure in ip's own entry. 1 started a ban, 0 counted (or the
+// address is already banned), -1 there was no slot for it.
+int BanList::count(uint32_t ip, uint32_t now) {
     Entry* slot = slotFor(ip, now);
+    if (!slot) return -1;
+    if (slot->bannedAt) return 0;                 // already banned
+    windowFrom(*slot, now);
+    if (++slot->fails >= BBS_BAN_TRIES) {
+        slot->bannedAt = stamp(now);
+        return 1;
+    }
+    return 0;
+}
+
+bool BanList::fail(uint32_t ip, uint32_t now) {
     // The table is full of running bans (slotFor): this failure is not
     // recorded, which is the refusal, and false is the truth, since it
     // started no ban. The caller is dropped by the code that called us.
-    if (!slot) return false;
-    if (slot->until) return false;                // already banned
+    return count(ip, now) == 1;
+}
 
-    windowFrom(*slot, now);
-    if (++slot->fails >= BBS_BAN_TRIES) {
-        slot->until = now + BBS_BAN_MS;
-        if (!slot->until) slot->until = 1;       // 0 means "not banned"
-        return true;
+// ---------------------------------------------------------------------------
+// staffFail: see guard.h. The per-address count first, the spill counter
+// only when the table had no room.
+//
+// **Why one counter and not a second table.** A second per-address table
+// has the same hole one level up: fill it too and the counting goes off
+// again. One counter has nothing to fill. Its cost is that it cannot tell
+// the sysop from the attacker, so when it trips it holds every remote
+// elevation, and that is the trade taken on purpose (Rob, 2026-10-06): an
+// attacker can slow the sysop's remote elevation, never remove the limit.
+// ---------------------------------------------------------------------------
+BanList::Fail BanList::staffFail(uint32_t ip, uint32_t now, bool local) {
+    const int r = count(ip, now);
+    if (r == 1) return Fail::Banned;
+    if (r == 0) return Fail::Counted;
+    if (local) return Fail::Refused;              // the board's own network: never spilled
+    if (spillHeldAt_ && plat::since(now, spillHeldAt_) < BBS_BAN_MS) return Fail::Held;
+    // A hold that has run out but not yet been retired by tick() is retired
+    // here, so its count starts from nothing now rather than tick zeroing a
+    // count this call is about to start (code review: one free guess).
+    if (spillHeldAt_) { spillHeldAt_ = 0; spillFails_ = 0; }
+    if (!spillFails_ || plat::since(now, spillFirst_) > BBS_BAN_WINDOW_MS) {
+        spillFails_ = 0;
+        spillFirst_ = now;
     }
-    return false;
+    if (++spillFails_ >= BBS_BAN_TRIES) {
+        spillHeldAt_ = stamp(now);
+        spillFails_  = 0;
+        char ip4[16];
+        ipToText(ip, ip4, sizeof(ip4));
+        plat::log("guard: %u wrong staff passwords from addresses the full ban table had no room for (last %s); "
+                  "staff elevation from outside the board's network held %u min",
+                  static_cast<unsigned>(BBS_BAN_TRIES), ip4, static_cast<unsigned>(BBS_BAN_MS / 60000u));
+        return Fail::Held;
+    }
+    return Fail::Counted;
+}
+
+bool BanList::staffHeld(uint32_t now) const {
+    return spillHeldAt_ && plat::since(now, spillHeldAt_) < BBS_BAN_MS;
+}
+
+uint32_t BanList::heldMinutes(uint32_t now) const {
+    if (!staffHeld(now)) return 0;
+    return (BBS_BAN_MS - plat::since(now, spillHeldAt_) + 59999u) / 60000u;
+}
+
+uint32_t BanList::minutesLeft(const Entry& e, uint32_t now) {
+    if (!banLive(e, now)) return 0;
+    return (BBS_BAN_MS - plat::since(now, e.bannedAt) + 59999u) / 60000u;
 }
 
 bool BanList::clear(uint32_t ip) {
+    if (!ip) return false;                        // 0 is no address, never an entry
     for (auto& e : slots_) {
         if (e.ip == ip) { e = Entry(); return true; }
     }
@@ -220,10 +273,9 @@ bool BanList::aheadTake(uint32_t ip, uint32_t now) {
     Entry* slot = slotFor(ip, now);
     // No slot to count the allowance in, so it is not given: a held answer
     // that cannot be counted is one that could be repeated for ever, and
-    // this is the direction that fails shut (held keys are dropped, as
-    // before 1.2.1).
+    // this is the direction that fails shut.
     if (!slot) return false;
-    if (slot->until) return false;
+    if (slot->bannedAt) return false;
     windowFrom(*slot, now);
     if (slot->ahead) return false;
     slot->ahead = 1;
@@ -231,10 +283,11 @@ bool BanList::aheadTake(uint32_t ip, uint32_t now) {
 }
 
 void BanList::aheadGive(uint32_t ip) {
+    if (!ip) return;
     for (auto& e : slots_) {
         if (e.ip != ip) continue;
         e.ahead = 0;
-        if (!e.fails && !e.until) e = Entry();   // nothing else to remember
+        if (!e.fails && !e.bannedAt) e = Entry();   // nothing else to remember
         return;
     }
 }
@@ -251,13 +304,28 @@ bool BanList::at(uint8_t i, uint32_t now, Entry& out) const {
 // LoginGuard
 // ===========================================================================
 
+namespace {
+// lockLive: the same start-stamp reading as banLive (1.3.0).
+template <typename E>
+bool lockLive(const E& e, uint32_t now) {
+    return e.lockedAt && plat::since(now, e.lockedAt) < BBS_LOCK_MS;
+}
+} // namespace
+
 bool LoginGuard::locked(const char* handle, uint32_t now) {
     for (auto& e : slots_) {
-        if (!e.until || !sameUser(e.handle, handle)) continue;
-        if (static_cast<int32_t>(now - e.until) < 0) return true;
+        if (!e.lockedAt || !sameUser(e.handle, handle)) continue;
+        if (lockLive(e, now)) return true;
         e = Entry();                              // lock expired
     }
     return false;
+}
+
+void LoginGuard::tick(uint32_t now) {
+    for (auto& e : slots_) {
+        if (!e.handle[0]) continue;
+        if (e.lockedAt ? !lockLive(e, now) : plat::since(now, e.firstFail) > BBS_LOCK_WINDOW_MS) e = Entry();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -270,9 +338,9 @@ bool LoginGuard::fail(const char* handle, uint32_t now) {
     for (auto& e : slots_) {
         if (e.handle[0] && sameUser(e.handle, handle)) { slot = &e; break; }
         if (!e.handle[0]) { if (!empty) empty = &e; continue; }
-        bool done = e.until ? static_cast<int32_t>(now - e.until) >= 0
-                            : now - e.firstFail > BBS_LOCK_WINDOW_MS;
-        if (done && (!stale || e.firstFail < stale->firstFail)) stale = &e;
+        bool done = e.lockedAt ? !lockLive(e, now)
+                               : plat::since(now, e.firstFail) > BBS_LOCK_WINDOW_MS;
+        if (done && (!stale || plat::since(now, e.firstFail) > plat::since(now, stale->firstFail))) stale = &e;
     }
     if (!slot) {
         slot = empty ? empty : stale;
@@ -282,14 +350,17 @@ bool LoginGuard::fail(const char* handle, uint32_t now) {
         *slot = Entry();
         strncpy(slot->handle, handle, BBS_USER_MAX);
     }
-    if (slot->until) return false;
-    if (!slot->fails || now - slot->firstFail > BBS_LOCK_WINDOW_MS) {
+    if (slot->lockedAt) {
+        if (lockLive(*slot, now)) return false;
+        slot->fails    = 0;                          // an expired lock: start again
+        slot->lockedAt = 0;
+    }
+    if (!slot->fails || plat::since(now, slot->firstFail) > BBS_LOCK_WINDOW_MS) {
         slot->fails     = 0;
         slot->firstFail = now;
     }
     if (++slot->fails >= BBS_LOCK_FAILS) {
-        slot->until = now + BBS_LOCK_MS;
-        if (!slot->until) slot->until = 1;
+        slot->lockedAt = stamp(now);
         return true;
     }
     return false;

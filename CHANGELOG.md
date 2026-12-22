@@ -24,6 +24,40 @@ Every released build of µnleashed BBS, newest first. Versions are `MAJOR.MINOR.
 
 A build is only marked **on hardware** once it has run on a real ESP32-WROOM-32E with a caller connected. Everything else is host-tested through `tools/testclient.py`.
 
+## 1.3.0-fix, unreleased
+
+Lane C of 1.3.0: security and small fixes. Host-tested, not on hardware.
+
+- **The staff password cannot be exhausted.** The ban table was the only
+  thing counting wrong staff passwords, and since 1.2.2 it records nothing
+  when all eight slots are busy, so eight addresses earning bans left a
+  ninth guessing with nothing counting. Failures with no slot now count
+  board-wide, and three of them hold every staff password from outside the
+  board's network for 15 minutes, uncompared (`Remote staff access held for
+  12 min.`). The board's own network is never held. BANS and SYS show it.
+- **And a slot still counting is never taken over.** Nine addresses taking
+  turns, one wrong password each, kept every count under three because a
+  new address took the oldest counting entry: nobody was ever banned.
+- **Bans and account lockouts keep when they started**, read with
+  `plat::since` and retired once a second, so an expired ban or lock nobody
+  asked about no longer comes back for 24.86 days.
+- **A lapsed port mapping keeps its port in announce.** The board went back
+  to publishing its listening port, which on a router that had refused it
+  (UPnP 718) is another machine's. A change in the published port now sends
+  a heartbeat at once. PORTMAP and ANNOUNCE say so.
+- **CONFIG announce takes a token of exactly 32 lower-case hex characters**,
+  or none, and says how long a cut one was.
+- **`ssh_port` in announce** on the S3 boards, while SSH listens on a port of
+  its own, with an **Outside SSH port** row on CONFIG announce (it takes the
+  read-only board name's row there; a form holds 16). The other boards'
+  payload is unchanged.
+- **LURK and HIDE read as hanging up, SHOW as calling in**: exactly the
+  logoff and login lines, in the main BBS and the chat room, and only on a
+  real change. A visible sysop's real logoff now posts its leave line too.
+- **An information page's CONFIG form says `INFO 3 EDIT writes the text`.**
+- The panel's card glyph no longer reddens at a flash error on a cardless
+  board up 24.86 days (a signed compare of two stamps).
+
 ## 1.2.2, 2026-10-07
 
 **A patch release: six things, and two of them are security fixes.** Every

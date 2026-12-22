@@ -1440,7 +1440,14 @@ uint8_t cardState(uint32_t now) {
     // pulse before an error names the store it failed on.
     if (d.count[plat::DISK_ERROR] != g_errSeen) {
         g_errSeen = d.count[plat::DISK_ERROR];
-        if (static_cast<int32_t>(d.at[plat::DISK_CARD] - d.at[plat::DISK_FLASH]) >= 0) g_errAt = now ? now : 1;
+        // Which was touched more recently, by elapsed time on both sides
+        // (1.3.0): a signed difference of the two raw stamps reads the wrong
+        // way once they are 2^31 ms apart, so a cardless board 24.86 days up
+        // reddened the card glyph at its next flash error.
+        // A store never touched (0) is never the last one.
+        const uint32_t card = d.at[plat::DISK_CARD], flash = d.at[plat::DISK_FLASH];
+        if (card && (!flash || plat::since(now, card) <= plat::since(now, flash)))
+            g_errAt = now ? now : 1;
     }
     if (c == Status::CARD_IN) {
         if (renew || !g_free[0]) {

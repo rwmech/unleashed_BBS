@@ -58,6 +58,11 @@
 #                         carrier   grants on a 100.64/10 address, so the
 #                                   board must say "NOT on the internet"
 #                         noaddr    claims 0.0.0.0 as its outside address
+#                         otherlapse  otherport with a 20 second lifetime,
+#                                   then deaf after --deaf-after seconds, so
+#                                   the mapping on the other port LAPSES
+#                                   (1.3.0: announce must keep publishing
+#                                   the port it got, not the listening one)
 #                         otherport grants a DIFFERENT outside port, which
 #                                   announce must then publish
 #                         reboot    grants, then after --reboot-after
@@ -205,7 +210,7 @@ class Router(object):
         log("forgetting every mapping and putting the epoch back (a reboot)")
 
     def external_for(self, internal):
-        if self.args.fault == "otherport":
+        if self.args.fault in ("otherport", "otherlapse"):
             return (internal + 1) & 0xFFFF
         return internal
 
@@ -219,13 +224,13 @@ class Router(object):
     def lifetime(self, asked):
         if asked == 0:
             return 0
-        if self.args.fault == "short":
+        if self.args.fault in ("short", "otherlapse"):
             return 20
         return min(asked, self.args.max_life)
 
     def gone_deaf(self):
         """True once --fault godeaf has had its --deaf-after seconds."""
-        return (self.args.fault == "godeaf"
+        return (self.args.fault in ("godeaf", "otherlapse")
                 and time.time() - self.started >= self.args.deaf_after)
 
     def refusal(self, pcp):
@@ -757,7 +762,7 @@ def main():
                    help="which protocol this router speaks")
     p.add_argument("--fault", default="none",
                    choices=["none", "refuse", "busy", "carrier", "noaddr",
-                            "otherport", "reboot", "short", "godeaf",
+                            "otherport", "otherlapse", "reboot", "short", "godeaf",
                             "perm", "taken", "ppp", "ctlabs", "revorder",
                             "nosvc", "bigdesc", "hugedesc", "ctlname",
                             "ctlelsewhere", "ctlcrlf", "ctllong"],

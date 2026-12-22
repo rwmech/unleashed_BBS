@@ -893,7 +893,12 @@ struct Layout {
                                       // stretch with it until the dot comes
                                       // round, within a lap. Cosmetic, one
                                       // glass, self-healing; not worth a
-                                      // second restore path.
+                                      // second restore path. And the other
+                                      // direction: a red rail is drawn INTO
+                                      // that row (dotErase), so while the
+                                      // banner is up a red lap marks the
+                                      // banner's bottom row too, until the
+                                      // banner's next full repaint.
     Rect    slot, glyphs, ant, clock; // what sits on them
     Rect    headIcon, head;           // "Callers 4/11" and its icon
     Rect    list[kListMax];           // each slot's 16 px row

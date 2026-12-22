@@ -1410,7 +1410,14 @@ def test_cosysop():
     a.send(b"w\r")
     a.wait_for(b"Who's online", 3)
     a.pump(0.5)
-    ok &= check("hidden co-sysop shows as a free line", re.search(rb"Cora", a.buf) is None)
+    # Since 1.3.0-fix.1 HIDE reads as a hangup: the leave notice is queued
+    # for a's next prompt and lands in the same buffer as WHO, so WHO's own
+    # rows are checked with the notice taken out.
+    seen = plain(a.buf)
+    ok &= check("HIDE reads as a hangup to a caller",
+                re.search(rb"\*\*\* Cora left node", seen) is not None)
+    rows = re.sub(rb"\*\*\* Cora left node \S+", b"", seen)
+    ok &= check("hidden co-sysop shows as a free line", re.search(rb"Cora", rows) is None)
     c2.buf.clear()
     c2.send(b"who\r")
     c2.wait_for(b"Who's online", 3)
@@ -5446,6 +5453,196 @@ def test_sysop_burst_wrong():
     return ok
 
 
+def test_lurk_reads_as_hangup():
+    """LURK and HIDE read as hanging up, SHOW as calling in (1.3.0).
+
+    Rob: "When enter lurk the sysop vanishes which is fine but it should show
+    them hanging up if they are visible. The reverse should be true. This
+    gives true 'Lurk' not just vanish". Every other caller gets exactly the
+    line a real logoff or login posts, and only on a real change: HIDE while
+    hidden says nothing. A visible sysop hanging up now says so too, since a
+    silent logoff beside a noisy LURK would be the tell. In the room an
+    invisible sysop comes and goes without a line.
+
+    **The catch: on the parent LURK posts nothing at all**, and a visible
+    sysop's real logoff is silent."""
+    print("Sysop: LURK reads as hanging up, SHOW as calling in")
+    watcher = ansi_login("LurkWatch")
+    drain(watcher)
+    s = cfg_sysop("LurkSysop")
+    drain(s)
+    watcher.buf.clear()
+
+    s.send(b"lurk\r")
+    s.wait_for(b"Lurking", 5)
+    ok = check("LURK reads as a logoff to everybody else",
+               watcher.wait_for(b"*** LurkSysop left node S", 8))
+    watcher.buf.clear()
+    s.buf.clear()
+    s.send(b"hide\r")
+    s.wait_for(b"hidden from WHO", 5)
+    watcher.pump(2.0)
+    ok &= check("HIDE while already hidden says nothing", b"LurkSysop" not in watcher.buf)
+
+    # The room: an invisible sysop comes and goes without a line.
+    watcher.send(b"chat\r")
+    watcher.wait_for(b"/q quits", 8)
+    watcher.pump(0.6)
+    watcher.buf.clear()
+    s.buf.clear()
+    s.send(b"chat\r")
+    s.wait_for(b"/q quits", 8)
+    s.pump(0.6)
+    watcher.pump(1.5)
+    ok &= check("a lurker joining the room is not announced",
+                b"LurkSysop" not in plain(watcher.buf))
+    s.buf.clear()
+    s.send(b"/s\r")
+    s.wait_for(b" in ", 5)
+    s.pump(0.4)
+    ok &= check("the lurker sees themselves in /s", b"(you)" in plain(s.buf))
+    watcher.buf.clear()
+    watcher.send(b"/s\r")
+    watcher.wait_for(b" in ", 5)
+    watcher.pump(0.4)
+    ok &= check("and nobody else does", b"LurkSysop" not in plain(watcher.buf))
+    ok &= check("nor counts them", b"1 in " in plain(watcher.buf))
+    watcher.buf.clear()
+    s.send(b"/q\r")
+    s.pump(1.0)
+    watcher.pump(1.0)
+    ok &= check("a lurker leaving the room is not announced",
+                b"LurkSysop" not in plain(watcher.buf))
+    watcher.send(b"/q\r")
+    watcher.pump(1.0)
+    drain(watcher)
+    watcher.buf.clear()
+
+    s.buf.clear()
+    s.send(b"show\r")
+    s.wait_for(b"listed in WHO", 5)
+    ok &= check("SHOW reads as an arrival",
+                watcher.wait_for(b"*** LurkSysop is on node S", 8))
+    watcher.buf.clear()
+    s.send(b"show\r")
+    s.wait_for(b"listed in WHO", 5)
+    watcher.pump(2.0)
+    ok &= check("SHOW while shown says nothing", b"LurkSysop" not in watcher.buf)
+
+    watcher.buf.clear()
+    s.send(b"bye\r")
+    s.wait_closed(15)
+    s.close()
+    ok &= check("a visible sysop hanging up says so, in the same words",
+                watcher.wait_for(b"*** LurkSysop left node S", 12))
+    watcher.close()
+    time.sleep(0.5)
+    return ok
+
+
+def _wrong_bye(port, source, handle, pw, log_tmp, want):
+    """One call from `source`: log in, BYE <pw>, and wait for the copy's
+    console to say `want` (count grows by one) rather than for the goodbye
+    screen and its linger. True when the board answered."""
+    c = Caller(ansi=True, source=source, port=port)
+    try:
+        if not c.wait_for(b"Enter your handle", 10) or not login(c, handle):
+            return False
+        drain(c)
+        p = log_tmp / "host.log"
+        before = p.read_text(errors="replace").count(want) if p.exists() else 0
+        c.buf.clear()
+        c.send(f"bye {pw}\r".encode())
+        end = time.time() + 10
+        while time.time() < end:
+            c.pump(0.2)
+            now = p.read_text(errors="replace").count(want) if p.exists() else 0
+            if now > before:
+                return True
+        return False
+    finally:
+        c.close()
+
+
+def test_sysop_spill_hold():
+    """The staff password cannot be exhausted (1.3.0).
+
+    BanList was the only counter of wrong staff passwords, and since 1.2.2 it
+    refuses to record anything when all eight slots hold running bans, so
+    once eight addresses had earned bans a ninth could guess the sysop
+    password with nothing counting at all. Wrong staff passwords from
+    addresses the full table has no room for now count board-wide, and three
+    of them hold every staff password from outside the board's network,
+    unchecked, for the ban window.
+
+    **The catch: on the parent the right password from a tenth address
+    elevates**, because nothing ever counted the ninth's guesses. Run on a
+    copy, from 127.0.0.20 up (127.0.0.3 is the host's CGNAT stand-in), since
+    the bans must never reach the harness board's 127.0.0.1."""
+    print("Sysop: a full ban table does not switch the staff count off")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and a sysop password")
+        return True
+    port = PORT + 3965
+    tmp = copy_data()
+    proc = start_copy(tmp, (str(port),))
+    copy_log(tmp, f"listening on {port},")
+    ok = True
+    try:
+        failed = "staff password failed from"
+        # Eight addresses, three wrong each: the table is full of live bans.
+        filled = True
+        for a in range(8):
+            for _ in range(3):
+                filled &= _wrong_bye(port, f"127.0.0.{20 + a}", "Spiller", "notthesysop", tmp, failed)
+        ok &= check("eight outside addresses each earn a ban", filled)
+        # A ninth: three wrong ones it has no slot for. These used to count
+        # nothing; now the third trips the hold.
+        spill = True
+        for _ in range(3):
+            spill &= _wrong_bye(port, "127.0.0.28", "Spiller", "notthesysop", tmp, failed)
+        ok &= check("a ninth address's wrong passwords are still answered", spill)
+        log = copy_log(tmp, "staff elevation from outside", 4)
+        ok &= check("and the third holds remote staff elevation",
+                    "staff elevation from outside the board's network held" in log)
+
+        # A tenth address with the RIGHT password: not compared, so no
+        # SysOp node, and told why.
+        c = Caller(ansi=True, source="127.0.0.29", port=port)
+        c.wait_for(b"Enter your handle", 10)
+        login(c, "Spiller")
+        drain(c)
+        c.buf.clear()
+        c.send(f"bye {PASSWORD}\r".encode())
+        c.wait_closed(12)
+        ok &= check("the right password from outside does not elevate while held",
+                    b"SysOp node" not in c.buf)
+        ok &= check("and the caller is told remote staff access is held",
+                    b"Remote staff access held for" in plain(c.buf))
+        c.close()
+        log = copy_log(tmp, "not checked: remote staff held", 4)
+        ok &= check("the console says it was not checked", "not checked: remote staff held" in log)
+
+        # The board's own network is never held.
+        c = Caller(ansi=True, port=port)
+        c.wait_for(b"Enter your handle", 10)
+        login(c, "Spiller")
+        drain(c)
+        c.buf.clear()
+        c.send(f"bye {PASSWORD}\r".encode())
+        ok &= check("the board's own network still elevates", c.wait_for(b"SysOp node", 8))
+        c.buf.clear()
+        c.send(b"bans\r")
+        c.wait_for(b"Banned IP", 6)
+        c.pump(0.6)
+        ok &= check("BANS says the table is full and staff is held",
+                    b"table full, staff held" in plain(c.buf))
+        c.close()
+    finally:
+        stop_copy(proc, tmp)
+    return ok
+
+
 def test_dash_waiting():
     """The dashboard's waiting row asks the plugins (1.1.0): unread mail from
     chat, through the waiting hook, with nothing in the core that knows
@@ -6766,6 +6963,80 @@ def test_photos_config():
         path.write_text(before)
         cfg_reload(s)
         s.close()
+    return ok
+
+
+def test_config_token_length():
+    """CONFIG announce refuses a token that is not 32 hex characters (1.3.0).
+
+    The directory mints exactly secrets.token_hex(16) and treats an unknown
+    token as a brand new listing, never a transfer. kTokenMin is 16, so a
+    token cut to 26 characters in a paste (HQ, 2026-10-04) was saved, went
+    out looking valid, and the old listing simply aged out with nothing said.
+    The length is checked where it is typed now, and the refusal says what
+    it got. **A catch: on the parent the 26-character token is saved.**"""
+    print("CONFIG announce: a token is 32 hex characters")
+    local = HOST in ("127.0.0.1", "localhost")
+    before = cfg_sec_line("plugin:announce", "token") if local else None
+    s = cfg_sysop("CfgToken")
+    cfg_open(s, b"announce", b"About")
+    ok = check("the token row says what a token is", cfg_walk_to(s, b"32 hex characters"))
+    s.buf.clear()
+    s.send(b"\x08" * 45 + b"1935bc3ca80c43fcd52bacf6d3" + F1)
+    got = cfg_verdict(s, [b"this is 26 long", b"Saved"])
+    ok &= check("a token cut to 26 characters is refused, and says how long it is",
+                got == b"this is 26 long")
+    s.buf.clear()
+    s.send(b"\x08" * 45 + b"1935BC3CA80C43FCD52BACF6D3DB6673" + F1)
+    got = cfg_verdict(s, [b"lower case", b"Saved"])
+    ok &= check("upper-case hex is refused: the directory would not know it",
+                got == b"lower case")
+    cfg_cancel(s)
+    s.close()
+    if local:
+        ok &= check("and the stored token is untouched",
+                    cfg_sec_line("plugin:announce", "token") == before)
+    time.sleep(1.0)                      # the sysop node holds one caller
+
+    s = cfg_sysop40("CfgToken40")
+    cfg_open(s, b"announce", b"About")
+    cfg_walk_to(s, b"32 hex characters")
+    s.buf.clear()
+    s.send(b"\x08" * 45 + b"1935bc3ca80c43fcd52bacf6d3" + F1)
+    got = cfg_verdict(s, [b"Token is 26 long", b"Saved"])
+    ok &= check("at 40 columns the short form", got == b"Token is 26 long")
+    ok &= check("inside 39 columns", 0 < len(row_reach(s.buf, "Token is 26 long")) <= 39)
+    cfg_cancel(s)
+    s.close()
+    time.sleep(1.0)
+    return ok
+
+
+def test_config_info_page_note():
+    """An information page's CONFIG form says where its text is written (1.3.0).
+
+    The form holds the title and who may read it; the text lives in
+    <userdata>/info/ and is written with INFO <n> EDIT. Rob, sitting in INFO
+    PAGE 0 on HQ: "where does the contents go?" The title row's note says it,
+    with the page's own number, inside 39 columns. **A catch: the parent's
+    title row has no note.**"""
+    print("CONFIG info: the page form names INFO n EDIT")
+    s = cfg_sysop("CfgInfoNote")
+    cfg_open(s, b"info", b"nabled")
+    s.buf.clear()
+    s.send(DOWN * 7 + b"\r")                    # past the four core rows: page 3's button
+    opened = s.wait_for(b"INFO PAGE 3", 6)
+    s.pump(0.8)
+    ok = check("page 3's form opens", opened)
+    ok &= check("its title row says INFO 3 EDIT writes the text",
+                b"INFO 3 EDIT writes the text" in plain(s.buf))
+    ok &= check("inside 39 columns",
+                0 < len(row_reach(s.buf, "INFO 3 EDIT writes the text")) <= 39)
+    s.send(b"\x1b")
+    s.pump(0.8)
+    cfg_cancel(s)
+    s.close()
+    time.sleep(1.0)
     return ok
 
 
@@ -11664,6 +11935,68 @@ def test_portmap_otherport():
         router_stop(rproc, rlog)
         stop_copy(bproc, tmp)
     return check("the granted port in announce", ok)
+
+
+def test_portmap_lapse_keeps_port():
+    """A lapsed mapping keeps the port it got in announce (1.3.0).
+
+    Up to 1.2.2 announce fell back to the port the board LISTENS on the
+    moment a mapping lapsed. On a router that had refused that number (UPnP
+    718: it is forwarded to somebody else on the LAN) and granted the next,
+    that sent callers to a stranger's box rather than to nothing. Now the
+    last granted port stays published while port mapping is on, and a change
+    in the published port nudges a round rather than waiting out the
+    heartbeat interval.
+
+    **The catch: on the parent the payload after the lapse carries the
+    listening port**, and the console never says the published port moved.
+    The stand-in grants port + 1 for 20 s and then goes deaf (otherlapse)."""
+    print("Port map: a lapse keeps the granted port in announce")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    port, udp = PORT + 3969, PORT + 3973
+    tmp, bproc, rproc, rlog = portmap_board(
+        port, udp, proto="pcp", fault="otherlapse", extra=("--deaf-after", "6"),
+        edits={("plugin:announce", "enabled"): "yes",
+               ("plugin:announce", "public_port"): ""})
+    ok = True
+    try:
+        ok &= check("the mapping came back on another port",
+                    portmap_wait(rlog, f"-> 203.0.113.9:{port + 1}", 25))
+        ok &= check("and the change of published port nudges a round",
+                    "the published port is now %d" % (port + 1)
+                    in copy_log(tmp, "the published port is now", 10))
+        ok &= check("the router goes deaf and the mapping runs out",
+                    "has run out" in copy_log(tmp, "has run out", 90))
+        s, on = copy_sysop("PmLapse", port)
+        ok &= check("elevated", on)
+        s.buf.clear()
+        s.send(b"announce test\r")
+        s.wait_for(b"software", 10)
+        s.pump(1.0)
+        body = plain(s.buf).decode(errors="replace").replace(" ", "")
+        ok &= check(f"after the lapse the payload still carries {port + 1}",
+                    f'"port":{port + 1}' in body)
+        ok &= check("and not the port the board listens on",
+                    f'"port":{port},' not in body and f'"port":{port}}}' not in body)
+        s.buf.clear()
+        s.send(b"announce\r")
+        s.wait_for(b"Announce", 8)
+        s.pump(0.8)
+        ok &= check("ANNOUNCE says it is the last mapping",
+                    "last mapping" in plain(s.buf).decode(errors="replace"))
+        s.buf.clear()
+        s.send(b"portmap\r")
+        s.wait_for(b"Port map", 8)
+        s.pump(0.8)
+        ok &= check("and PORTMAP says announce keeps it",
+                    "last granted" in plain(s.buf).decode(errors="replace"))
+        s.close()
+    finally:
+        router_stop(rproc, rlog)
+        stop_copy(bproc, tmp)
+    return ok
 
 
 def test_portmap_stranger():
@@ -21663,6 +21996,119 @@ def test_ssh_ymodem():
 SSH_PORT = int(cfg_value("ssh_port") or 0)
 
 
+def test_ssh_micro_sign():
+    """The µ survives an SSH login on CP437 and UTF-8 alike (1.3.0).
+
+    HQ on an ANSI-CP437 SSH session printed "running nleashed BBS v1.2.1":
+    the welcome's @BBS@ seemed to lose its micro sign. CP437 has it at 0xE6
+    and UTF-8 as C2 B5, and on the host both arrive whole, so the board
+    sends it: COVERAGE, not a catch (it passes on the parent too). What it
+    pins is the board's half; the likely loss on HQ is a UTF-8 terminal
+    detected as CP437, where a lone 0xE6 is not UTF-8 and the client drops
+    it, and that needs a capture from the real client to settle."""
+    print("SSH: the micro sign in the welcome, CP437 and UTF-8")
+    why = ssh_ready()
+    if why:
+        print("  SKIP  " + why)
+        return True
+    t = ansi_login("SshMicro")
+    t.close()
+    ok = True
+    for utf8, want, what in ((False, b"\xe6nleashed", "CP437's 0xE6"),
+                             (True, b"\xc2\xb5nleashed", "UTF-8's C2 B5")):
+        c = SshCaller(user="SshMicro", password=TEST_PW, utf8=utf8)
+        c.wait_for(b"Main", 25)
+        c.pump(0.5)
+        raw = bytes(c.buf)
+        # The welcome's "running @BBS@": the software's name, the one that
+        # carries the µ (the hostname, "unleashed" on the harness, is ASCII).
+        m = re.search(rb"running (?:\x1b\[[0-9;]*m)*(\S*)nleashed BBS", raw)
+        ok &= check(f"the welcome's running line arrives on {'UTF-8' if utf8 else 'CP437'}",
+                    m is not None)
+        ok &= check(f"with {what} in front of the name", m is not None and m.group(1) + b"nleashed" == want)
+        c.close()
+        time.sleep(0.5)
+    return ok
+
+
+def _announce_body(s):
+    """ANNOUNCE TEST's payload, spaces taken out, as one string."""
+    s.buf.clear()
+    s.send(b"announce test\r")
+    s.wait_for(b"software", 10)
+    s.pump(1.0)
+    return plain(s.buf).decode(errors="replace").replace(" ", "")
+
+
+def test_announce_ssh_port():
+    """announce sends ssh_port while SSH listens on a port of its own (1.3.0).
+
+    The directory's padlocked second address line shipped on the site at
+    2.0.16 and could appear on no listing, because the word "ssh" appeared
+    nowhere in announce.cpp. Present means available: sent only while the
+    board's own ssh_port listener is bound and the SSH task runs, and an
+    "Outside SSH port" in CONFIG announce, blank publishing the board's own.
+
+    On a board without SSH the field is compiled out, so the payload is what
+    1.2.2 sent: that half runs on the reference board and is COVERAGE (the
+    parent passes it too). **The SSH half is the catch: on the parent's S3
+    there is no ssh_port in the payload.**"""
+    print("Announce: ssh_port on an SSH board, nothing on any other")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    why = ssh_ready()
+    s = cfg_sysop("AnnSsh")
+    body = _announce_body(s)
+    s.close()
+    time.sleep(1.0)
+    if why:
+        ok = check("a board without SSH sends no ssh_port", "\"ssh_port\"" not in body
+                   and "\"software\"" in body)
+        return ok
+    ok = check(f"an SSH board sends its own ssh_port {SSH_PORT}",
+               f'"ssh_port":{SSH_PORT}' in body)
+
+    # Outside SSH port set: that number, on a copy so the harness board's
+    # file is untouched. The copy's own ssh_port, so it binds.
+    sport, other = PORT + 3977, PORT + 3981
+    proc, tmp = restart_copy((str(PORT + 3985),),
+                             edits={("", "ssh_port"): str(sport),
+                                    ("plugin:announce", "public_ssh_port"): str(other)})
+    try:
+        copy_log(tmp, "speaking first", 10)
+        c, on = copy_sysop("AnnSshOut", PORT + 3985)
+        ok &= check("elevated on the copy", on)
+        body = _announce_body(c)
+        ok &= check(f"with Outside SSH port set, that number {other}",
+                    f'"ssh_port":{other}' in body)
+        c.buf.clear()
+        c.send(b"announce\r")
+        c.wait_for(b"Announce", 8)
+        c.pump(0.8)
+        ok &= check("ANNOUNCE says where the SSH number came from",
+                    b"SSH port %d (Outside)" % other in plain(c.buf))
+        c.close()
+    finally:
+        proc.kill()
+        proc.wait(5)
+    time.sleep(0.5)
+
+    # ssh_port 0: no port of its own, so nothing is sent, however SSH runs.
+    proc, tmp = restart_copy((str(PORT + 3985),), edits={("", "ssh_port"): "0"})
+    try:
+        copy_log(tmp, "listening on", 10)
+        c, on = copy_sysop("AnnSshNone", PORT + 3985)
+        body = _announce_body(c)
+        ok &= check("with ssh_port 0 there is no ssh_port in the payload",
+                    "\"ssh_port\"" not in body and "\"software\"" in body)
+        c.close()
+    finally:
+        proc.kill()
+        proc.wait(5)
+    return ok
+
+
 def test_ssh_dedicated_port():
     """SSH's own port (1.1.2, Rob): the board speaks first there, so a client
     that waits to hear the server before it says anything (cryptlib:
@@ -22559,7 +23005,7 @@ GROUPS = {
                   "forms", "whois", "space_kept", "config_one_pass", "time_warn", "last_node",
                  "line_numbers", "config_plugin_state"],
     # Logging in, accounts, staff.
-    "login":     ["accounts", "handle_case", "guest", "sysop", "cosysop", "user_admin", "first_setup", "ban",
+    "login":     ["accounts", "lurk", "handle_case", "guest", "sysop", "cosysop", "user_admin", "first_setup", "ban",
                   "closed_configured", "closed_fresh", "setup_abort",
                   "boot_hold", "boot_notices", "cgnat", "lag_logins",
                   "lag_login_calls", "lag_logoff_calls", "lag_last_calls"],
@@ -22616,7 +23062,10 @@ ORDER_NAMES = [
     "test_operator_notes", "test_ring_mail", "test_sysop_account",
     # SyncTERM's autologin burst (1.2.1): each on a copy of the board.
     "test_sysop_burst", "test_sysop_burst_wrong",
-    "test_config_parser_rules", "test_config_guards", "test_config_semicolon", "test_photos_config",
+    # The staff password that cannot be exhausted (1.3.0): on a copy.
+    "test_sysop_spill_hold",
+    "test_lurk_reads_as_hangup",
+    "test_config_parser_rules", "test_config_guards", "test_config_semicolon", "test_config_token_length", "test_config_info_page_note", "test_photos_config",
     "test_config_timezone", "test_config_tz_bad", "test_config_cycle_numbers", "test_config_silent",
     "test_config_sd_plugin",
     "test_config_lights", "test_config_lights_ascii", "test_lights_frames", "test_lights_manual",
@@ -22630,7 +23079,7 @@ ORDER_NAMES = [
     # on a copy of the board, so their ban never reaches this one.
     "test_ssh_login", "test_ssh_new_caller", "test_ssh_signup_no_privacy_offer", "test_ssh_resize", "test_ssh_host_keys",
     "test_ssh_telnet_unchanged", "test_ssh_full", "test_ssh_failed_logins",
-    "test_ssh_dedicated_port", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten",
+    "test_ssh_dedicated_port", "test_announce_ssh_port", "test_ssh_micro_sign", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten",
     "test_board_fncam", "test_board_espcam", "test_board_ws43b", "test_board_ws2", "test_board_wseth",
     "test_board_mf35", "test_board_mf35v2", "test_board_g4848",
     "test_panel_photo_show",
@@ -22645,7 +23094,7 @@ ORDER_NAMES = [
     # order between them does not matter.
     "test_portmap_off", "test_portmap_pcp", "test_portmap_natpmp", "test_portmap_unsupp",
     "test_portmap_deaf", "test_portmap_refused", "test_portmap_carrier",
-    "test_portmap_noaddr", "test_portmap_otherport", "test_portmap_stranger",
+    "test_portmap_noaddr", "test_portmap_otherport", "test_portmap_lapse_keeps_port", "test_portmap_stranger",
     "test_portmap_renew", "test_portmap_reboot", "test_portmap_toggle",
     "test_portmap_now", "test_portmap_ssh_and_backup", "test_portmap_rows",
     "test_portmap_rows_narrow", "test_portmap_no_lag",
@@ -24909,37 +25358,37 @@ PROFILE_TESTS = {
                # SSH (1.1.2) is compiled into the S3 profile only.
                "test_ssh_login", "test_ssh_new_caller", "test_ssh_signup_no_privacy_offer", "test_ssh_resize", "test_ssh_host_keys",
                "test_ssh_telnet_unchanged", "test_ssh_full", "test_ssh_failed_logins",
-               "test_ssh_dedicated_port", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
+               "test_ssh_dedicated_port", "test_announce_ssh_port", "test_ssh_micro_sign", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
     "fncam":  ["test_board_fncam"],
     "espcam": ["test_board_espcam"],
     # The hardware preview's Waveshares carry SSH too (1.1.2-hw.1).
     "ws43b":  ["test_board_ws43b",
                "test_ssh_login", "test_ssh_new_caller", "test_ssh_signup_no_privacy_offer", "test_ssh_resize", "test_ssh_host_keys",
                "test_ssh_telnet_unchanged", "test_ssh_full", "test_ssh_failed_logins",
-               "test_ssh_dedicated_port", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
+               "test_ssh_dedicated_port", "test_announce_ssh_port", "test_ssh_micro_sign", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
     "ws2":    ["test_board_ws2", "test_panel_photo_show",
                "test_ssh_login", "test_ssh_new_caller", "test_ssh_signup_no_privacy_offer", "test_ssh_resize", "test_ssh_host_keys",
                "test_ssh_telnet_unchanged", "test_ssh_full", "test_ssh_failed_logins",
-               "test_ssh_dedicated_port", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
+               "test_ssh_dedicated_port", "test_announce_ssh_port", "test_ssh_micro_sign", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
     "wseth":  ["test_board_wseth",
                "test_ssh_login", "test_ssh_new_caller", "test_ssh_signup_no_privacy_offer", "test_ssh_resize", "test_ssh_host_keys",
                "test_ssh_telnet_unchanged", "test_ssh_full", "test_ssh_failed_logins",
-               "test_ssh_dedicated_port", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
+               "test_ssh_dedicated_port", "test_announce_ssh_port", "test_ssh_micro_sign", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
     # The Makerfabs carries SSH too (MF35 1.1.0), on 2 MB of PSRAM.
     "mf35":   ["test_board_mf35",
                "test_ssh_login", "test_ssh_new_caller", "test_ssh_signup_no_privacy_offer", "test_ssh_resize", "test_ssh_host_keys",
                "test_ssh_telnet_unchanged", "test_ssh_full", "test_ssh_failed_logins",
-               "test_ssh_dedicated_port", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
+               "test_ssh_dedicated_port", "test_announce_ssh_port", "test_ssh_micro_sign", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
     # And its hardware v2.0 (MF35V2 1.0.0), SSH on 8 MB of octal PSRAM.
     "mf35v2": ["test_board_mf35v2",
                "test_ssh_login", "test_ssh_new_caller", "test_ssh_signup_no_privacy_offer", "test_ssh_resize", "test_ssh_host_keys",
                "test_ssh_telnet_unchanged", "test_ssh_full", "test_ssh_failed_logins",
-               "test_ssh_dedicated_port", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
+               "test_ssh_dedicated_port", "test_announce_ssh_port", "test_ssh_micro_sign", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
     # The Guition ESP32-4848S040 (G4848 1.0.0), SSH as every S3 board.
     "g4848":  ["test_board_g4848",
                "test_ssh_login", "test_ssh_new_caller", "test_ssh_signup_no_privacy_offer", "test_ssh_resize", "test_ssh_host_keys",
                "test_ssh_telnet_unchanged", "test_ssh_full", "test_ssh_failed_logins",
-               "test_ssh_dedicated_port", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
+               "test_ssh_dedicated_port", "test_announce_ssh_port", "test_ssh_micro_sign", "test_ssh_socket_budget", "test_ssh_lines", "test_ssh_ten", "test_ssh_ymodem"],
 }
 # The profiles whose lanes also run with a card (harness.sh --board s3
 # --card --only=ssh is how SSH's YMODEM was tested).

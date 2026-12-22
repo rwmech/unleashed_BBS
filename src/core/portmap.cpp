@@ -285,6 +285,15 @@ struct Slot {
     // other two protocols need none of this: they pick a free number
     // themselves and tell the board which one.
     uint8_t  clash     = 0;
+    // lastExt (1.3.0): the outside port the router last granted for this
+    // internal port, kept across a lapse, a lost gateway and a refused
+    // renewal, and forgotten only when the internal port changes or the
+    // setting is switched off. Up to 1.2.2 a lapsed mapping made announce
+    // publish the LISTENING port again, which on a router that had answered
+    // 718 is the one number known to be forwarded to another host on the
+    // LAN: callers were sent to a stranger's box rather than to nothing.
+    // In what was padding: the slot is still 28 bytes.
+    uint16_t lastExt   = 0;
 };
 
 Slot     g_slot[kSlots];
@@ -664,6 +673,7 @@ void want(uint16_t telnet, uint16_t ssh) {
         if (s.internal != ports[i]) {
             s.internal = ports[i];
             s.external = 0;
+            s.lastExt  = 0;              // a changed port is a changed mapping
             s.clash    = 0;
             s.flags &= static_cast<uint8_t>(~(F_HELD | F_NONCE | F_PERM));
         }
@@ -1587,6 +1597,7 @@ bool granted(uint16_t ext, uint32_t life, uint32_t now, bool perm = false) {
     // into a display sized for four digits of hours (code review).
     if (life > kLifeSecs) life = kLifeSecs;
     s.external  = ext;
+    s.lastExt   = ext;
     s.lifeSecs  = life;
     s.grantedAt = now;
     s.flags |= F_HELD;
@@ -2180,6 +2191,10 @@ void tick(uint32_t now, uint16_t telnetPort, uint16_t sshPort) {
         } else {
             plat::log("portmap: off");
         }
+        // Off forgets the last grant too (1.3.0): with the setting off the
+        // sysop forwards by hand, and announce goes back to the board's
+        // own port or the Outside port they typed.
+        if (!on) for (uint8_t i = 0; i < kSlots; ++i) g_slot[i].lastExt = 0;
     }
 
     if (g_fd >= 0) { service(now); return; }     // an exchange in flight comes first
@@ -2237,6 +2252,13 @@ void tick(uint32_t now, uint16_t telnetPort, uint16_t sshPort) {
         drop();
         plat::log("portmap: the network changed; asking the router again");
     }
+    // A different router, held or lapsed, makes the last grant meaningless
+    // (1.3.0, code review): a sysop who moved house and forwarded by hand
+    // would otherwise see the old router's number published for ever. The
+    // SAME router losing its state (drop() from forgot()) keeps it, which is
+    // the case lastExt exists for.
+    if (g_gw && gw != g_gw)
+        for (uint8_t i = 0; i < kSlots; ++i) g_slot[i].lastExt = 0;
     g_gw   = gw;
     g_self = self;
 
@@ -2358,8 +2380,10 @@ Status status() {
     st.failed   = g_failed;
     st.asOf     = g_asOf;
     st.port     = (g_slot[0].flags & F_HELD) ? g_slot[0].external : 0;
+    st.lastPort = g_on ? g_slot[0].lastExt : 0;
 #if BBS_HAS_SSH
     st.sshPort  = (g_slot[1].flags & F_HELD) ? g_slot[1].external : 0;
+    st.lastSshPort = g_on ? g_slot[1].lastExt : 0;
 #endif
     const uint32_t now = plat::millis();
     // "Nothing recorded yet" is its own flag and not left == 0, because 0
@@ -2566,6 +2590,17 @@ uint16_t externalPort(uint16_t internal) {
     for (uint8_t i = 0; i < kSlots; ++i) {
         const Slot& s = g_slot[i];
         if ((s.flags & F_HELD) && s.internal == internal) return s.external;
+    }
+    return 0;
+}
+
+uint16_t publishPort(uint16_t internal) {
+    if (!g_on) return 0;
+    for (uint8_t i = 0; i < kSlots; ++i) {
+        const Slot& s = g_slot[i];
+        if (!s.internal || s.internal != internal) continue;
+        if (s.flags & F_HELD) return s.external;
+        return s.lastExt;
     }
     return 0;
 }
