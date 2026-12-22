@@ -273,6 +273,7 @@ namespace { constexpr uint32_t kStaffWindow = 7u * 24u * 60u * 60u; }   // one w
 
 void Bbs::rememberStaff(const Session& s, Access level) {
     if (s.guest || !s.user[0]) return;
+    if (s.line) return;          // a stream line has no address to bind it to (1.3.0)
     if (level == Access::Sysop || level == Access::None) return;   // never the sysop
     if (!clk::valid()) return;                    // no clock, nothing to date it by
     UserRec u;
@@ -294,6 +295,10 @@ void Bbs::rememberStaff(const Session& s, Access level) {
 
 void Bbs::restoreStaff(Session& s) {
     if (s.guest || !s.user[0] || s.role != Role::Caller) return;
+    // A stream line's "address" is its name, the same for every caller on
+    // it (and on every line of its kind), so nothing remembered by address
+    // is given over one (1.3.0).
+    if (s.line) return;
     if (s.level != Access::None) return;           // already elevated this call
 
     // No clock means no way to tell whether the week has elapsed, so it
@@ -835,7 +840,7 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
 
     // A sysop on a stream line may go back to any free node, the line's own
     // among them; one on a socket only to a node no stream line keeps.
-    Session* free = freeNode(s.line != nullptr);
+    Session* free = freeNode(s.line);
     if (!free) {
         say(s.term, s.tl, Color::LightRed, "No free caller node.");
         prompt(s);

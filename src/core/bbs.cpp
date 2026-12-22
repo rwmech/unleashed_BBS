@@ -463,8 +463,13 @@ const char* Bbs::preLoginName(const Session& s) {
                                                              : "(logging in)";
 }
 
+// A node a stream line keeps (1.3.0) is not one an outside caller can reach
+// while the line is idle, so it is not offered; with a caller on it, it is
+// counted on both sides like any other.
 uint8_t Bbs::publicNodes() const {
-    return static_cast<uint8_t>(BBS_MAX_NODES + (sysopCounts(sysop_) ? 1 : 0));
+    uint8_t kept = 0;
+    for (const auto& s : nodes_) if (s.st == SState::Free && (reserved_ & (1u << s.id))) ++kept;
+    return static_cast<uint8_t>(BBS_MAX_NODES - kept + (sysopCounts(sysop_) ? 1 : 0));
 }
 
 uint8_t Bbs::publicBusy() const {
@@ -541,7 +546,7 @@ void Bbs::tick() {
         for (Session* s : all_) {
             uint32_t s0 = plat::micros();
             bool worked = false;
-            if (s->line && s->line->drop)                  { lineClose(*s->line, s->line->drop, now); worked = true; }
+            if (s->line && s->line->drop)                  { lineDrop(*s->line, now); worked = true; }
             else if (live(*s) && s->rxLen)                 { processInput(*s, now); worked = true; }  // held from before
             else if (s->line) {
                 // A stream line (1.3.0) has no descriptor to wait on: its
@@ -847,7 +852,7 @@ void Bbs::acceptAll(uint32_t now) {
         // were full, rather than a login to a board about to change under
         // them, accounts and all (1.1.0). The busy line still lets the
         // sysop in with BYE and the password.
-        Session* slot = backup_.restoring() ? nullptr : freeNode(false);
+        Session* slot = backup_.restoring() ? nullptr : freeNode();
         if (slot) {
             openSession(*slot, fd, ip, ipAddr, Role::Caller, now);
             continue;

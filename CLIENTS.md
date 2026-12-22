@@ -34,7 +34,9 @@ A machine reaches the board through one of these:
 2. **A serial-to-network bridge** on the network, with a null modem cable to the machine's RS-232 port. A [Lantronix device server](https://www.lantronix.com/lantronix-products/network-infrastructure/serial-to-ethernet-device-servers/), an [ESP-Link](https://github.com/jeelabs/esp-link) board, an [ESP32-Serial-Bridge](https://github.com/AlphaLima/ESP32-Serial-Bridge), or any small Linux box running a socket-to-serial daemon.
 3. **A native TCP stack**, if the machine has one. Anything from an Amiga with a TCP/IP stack to a phone in your pocket.
 
-There is also a fourth, going the other way: the board's own **serial bridge plugin** hands a caller the second UART, so a terminal with no network at all can be driven from the BBS. See [COMMANDS.md](COMMANDS.md).
+4. **The board's own serial caller line** (1.3.0). A terminal or a machine's RS-232 port wired to a free UART on the board, through a MAX3232-class level shifter and a null modem if the far end is a terminal, is a caller like any other, on a node the line keeps. No network on the machine's side at all. A modem on the same UART answers calls the same way.
+
+There is also a fifth, going the other way: the same **serial plugin** in bridge mode hands a caller the UART, so a device with no network at all can be driven from the BBS. See [COMMANDS.md](COMMANDS.md).
 
 ## Commodore
 
@@ -101,7 +103,7 @@ Windows Terminal is a terminal host, not a telnet client: it has no telnet of it
 
 | Terminal | Onto the wire |
 |---|---|
-| [DEC VT100](https://en.wikipedia.org/wiki/VT100), [VT220](https://en.wikipedia.org/wiki/VT220), [VT320](https://en.wikipedia.org/wiki/VT320) | a terminal server, a USB serial adapter, or the board's own serial bridge |
+| [DEC VT100](https://en.wikipedia.org/wiki/VT100), [VT220](https://en.wikipedia.org/wiki/VT220), [VT320](https://en.wikipedia.org/wiki/VT320) | a terminal server, a USB serial adapter, or the board's own serial caller line |
 | [Wyse WY-60](https://terminals-wiki.org/wiki/index.php/Wyse_WY-60), [Televideo 925](https://terminals-wiki.org/wiki/index.php/TeleVideo_925), [ADM-3A](https://en.wikipedia.org/wiki/ADM-3A), [IBM 3151](https://terminals-wiki.org/wiki/index.php/IBM_3151), [Heathkit H19](https://terminals-wiki.org/wiki/index.php/Heathkit_H19) | the same |
 | [Teletype Model 33 ASR](https://en.wikipedia.org/wiki/Teletype_Model_33) | a current loop converter, at 110 baud, if that is the sort of thing you enjoy |
 

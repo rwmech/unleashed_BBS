@@ -121,7 +121,7 @@ Commands are case-insensitive. The letter in brackets is a shortcut: `W` is the 
 | `ABOUT` | | What this BBS is, its version and its license. Plays `screens/about.*`, so a sysop can rewrite it. |
 | `HARDWARE` | `HW` | What the board runs on (1.1.1), for every caller, guests included: the chip and its revision (`ESP32-D0WDQ6` `rev 1.0`, `ESP32-S3` `rev 0.2`), the CPU clock as it is running now and the number of cores, the flash, the PSRAM (the chip's size, and how much of it is mapped when that is less; `none` without), the board profile and its version with the board's name (`ESPCAM 1.0.1` `AI-Thinker ESP32-CAM`, or `ESP32 (reference)`), and `Capabilities`: what this image has and has running, a card and its size and bus (`32 GB SD card (SPI)`, or `SD slot (SDMMC), empty` on a board with a slot and no card in), a camera and its sensor once the sensor has answered and while a card is in (the camera needs one), the LCD panel, the LED lights once a pin is wired. `SSH` too, on a board where it runs (1.1.2). Staff (co-sysop 2 and up) also see PSRAM free, internal heap free and its lowest, and card free (as the board last measured it), and on an SSH board the SSH sessions in use against the cap (`2 of 8`, fewer when PSRAM is short) and both host keys' fingerprints (`Ed25519  SHA256:...`, split over two lines at 40 columns). It never shows the network: address, Wi-Fi and signal stay in `SYS`. Every figure is a register or counter read. At 40 columns a board name that does not fit beside its row goes on the line under it, and the capabilities wrap under their label. |
 | `CHAT` | | Join the chat room (the `chat` plugin). Everything you type goes to everyone in the room, tagged DDial style: `#2:Daytona) hi`. The bracket is the rank: `)` a caller, `*` a guest, `>` a co-sysop, `]` the sysop. There is no prompt character: the cursor waits at the start of the line. While you are typing, nothing from the room lands on your screen; the lines wait and print in order when you press Enter. The room buffers 48 lines, and one caller may send 80 lines a minute (`rate =`), with 8 in a burst; going over tells that caller alone, and the room never sees it. A line holds 64 characters, or two fewer than your terminal is wide if that is less, and **from 1.2.2 the room rings your bell once when you reach it** instead of swallowing the key in silence (once a line, not once a keystroke, so a long paste is not a continuous tone; `/b` silences it with the rest). `/s` lists who is there, `/?` lists every room command, `/q` or ESC leaves, and `/q+` leaves and logs off. Private lines, away notes, squelch, kicks, the vote to kick and messages are all in [CHAT.md](CHAT.md). |
-| `SERIAL` | | Watch the serial device (the `serial` plugin). `T` takes the keyboard if you are allowed and it is free, ESC leaves. `SERIAL STATUS` prints the port, `SERIAL SET 9600 8N1` changes the line. |
+| `SERIAL` | | Watch the serial device (the `serial` plugin in bridge mode). `T` takes the keyboard if you are allowed and it is free, ESC leaves. `SERIAL STATUS` prints the port, `SERIAL SET 9600 8N1` changes the line. With the plugin in caller-line mode (1.3.0) there is nothing to watch: `SERIAL` says so, and `SERIAL STATUS` says whether the line is free or which node its caller is on. |
 | `WHOIS [handle]` | | An account: name, member since, last call, calls, profile. Email, address and phone only on your own account (or with `USERS`). Laid out like the forms: 9 column labels under a 39 column rule at 40 columns, the longer labels under a 79 column rule at 80 (1.1.0). |
 | `PRIVACY` | | What the board knows about you: that telnet is not encrypted, how your password is stored, what the sysop can see, and the one rule that matters. Plays `screens/privacy.*`, so a sysop can rewrite it. The same screen is offered during sign-up. |
 | `PROFILE` | | Form to change your name, email, From, phone and profile. Not for guests. |
@@ -453,7 +453,12 @@ every pin it has, since that is when it takes them.
 `CONFIG serial` (1.1.0) has the bridge's pins, speed and format: RX, TX, a
 baud rate from 300 to 115200 and a format of `8N1`, `7E1`, `8E1`, `7O1` or
 `8N2`. A fresh board shows what the bridge runs with: 16, 17, 115200, 8N1.
-On the ESP32, TX cannot be 34 to 39, which can only listen. `CONFIG chat`
+On the ESP32, TX cannot be 34 to 39, which can only listen. Below them
+(1.3.0) are `Mode` (bridge or caller) and the `Caller` button, a page of the
+caller line's own rows: flow control, the RTS and CTS pins, how the line
+hangs up and its pin, whether that pin is active low or high, whether the
+line counts as local, the idle limit and the node it takes. The button says
+`needs RX and TX pins` on a board whose file gives the port none. `CONFIG chat`
 has the room's name, its line rate and history, its mail limits and the
 Colours page.
 
@@ -807,6 +812,61 @@ format = 8N1
 - Pins 6 to 11 (flash), 1 and 3 (the console; on an S3 whose console is UART0, 43 and 44), and pins the chip does not have (20, 24, 28 to 31 on the WROOM) are refused, and a transmit pin must not be 34 to 39, which are input only.
 - One operator at a time. Watchers see the same stream, and a terminal that cannot keep up is told how much it skipped instead of holding up the device.
 - While you are in the serial session or the chat room, the idle timeout pauses; your call time limit still counts.
+
+**The serial caller line (1.3.0).** `mode = caller` turns the same port into
+a caller line: a terminal (a VT220, a home computer's RS-232 port through a
+null modem) or a modem on the UART is a caller, on one of the ten caller
+nodes, with the same terminal detection, login, chat and files as telnet.
+The port's pins, speed and format are the ones above; through RS-232 it
+needs a MAX3232-class level shifter, never the port's +/-12 V straight onto
+a pin.
+
+```
+[plugin:serial]
+enabled = yes
+mode = caller
+line_node = 10        ; the node it takes; telnet and SSH never get it while the line is on
+line_hangup = idle    ; idle | dcd | dtr
+line_pin = -1         ; dcd: the carrier input; dtr: the board's DTR output
+line_active = low     ; low behind a MAX3232, which inverts RS-232's levels
+line_flow = none      ; none | xonxoff | rtscts
+line_rts = -1         ; rtscts: the board's RTS out and CTS in
+line_cts = -1
+line_idle = 10        ; minutes with no key before the line hangs up (1 to 60)
+line_local = yes      ; physical access: counts as the board's own network
+```
+
+- **How a call starts and ends.** `idle`: the first key on a quiet line
+  answers it (that key is not passed on), and the idle limit or a logoff
+  ends it. `dcd`: the line answers while the pin's signal is active (a
+  modem's carrier, or a terminal's DTR on a null modem) and hangs up the
+  moment it drops. `dtr`: as `idle`, and the board holds its own DTR active
+  on the pin while the line is ready and drops it for a moment at every
+  hang-up, so a modem hangs up too. After a call the line rests for a
+  second and a half before it answers again.
+- **The node is kept.** While the line is on, telnet and SSH callers never
+  get its node, even with the line idle: with the other nine full they meet
+  the busy line. The directory counts one line fewer while it is idle. A
+  caller who rings while the node is taken (a sysop who dropped back onto
+  it) is told the line is busy, in plain text.
+- **Local.** A line you can only reach by sitting at it counts as the
+  board's own network: the published default sysop password works from it,
+  the first-boot setup is offered on it, and `BYE <password>` takes the
+  sysop node as from the LAN. Set `line_local = no` for a modem anybody can
+  dial. Either way three wrong staff passwords in fifteen minutes refuse
+  staff on the line for the rest of the fifteen, since a line has no
+  address to ban.
+- **Flow control.** `xonxoff` takes Ctrl-S and Ctrl-Q as the terminal's own
+  (they never reach the board), except during a file transfer, whose blocks
+  may hold either byte; a line that moves files is better on `none` or
+  `rtscts`. `rtscts` needs both pins.
+- **Idle.** The line's limit runs on the same clock as a telnet caller's
+  idle timeout, so it pauses where that one does (in the chat room, in the
+  serial bridge, for a caller given `TIME n -1`).
+- The terminal is detected as over telnet, with no telnet: an ANSI terminal
+  that answers the cursor probe gets ANSI, anything else is asked for
+  PETSCII or ASCII. A CONFIG save of this page from the line itself keeps
+  the call.
 
 #### lights
 

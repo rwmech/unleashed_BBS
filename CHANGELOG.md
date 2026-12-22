@@ -30,6 +30,28 @@ Lane A of 1.3.0: a caller line fed by a byte stream instead of a socket, and
 the serial caller line on it. Host-tested only; nothing here has run on a
 board yet.
 
+### The serial caller line (1.3.0-line.2)
+
+- **A terminal on the board's own UART is a caller.** `CONFIG serial` gains
+  `Mode` (bridge or caller) and a `Caller` page. In caller mode a VT220, a
+  home computer's RS-232 port on a null modem, or a modem, wired through a
+  MAX3232-class level shifter, gets the same detection, login, chat and
+  files as telnet, on one of the ten caller nodes (node 10 as shipped).
+  That node is kept from telnet and SSH while the line is on, and the
+  directory counts one line fewer while it is idle.
+- **Three ways a call starts and ends**: `idle` (a key answers, the idle
+  limit or a logoff ends it), `dcd` (a modem's carrier, or a terminal's DTR
+  through a null modem, on a pin: up answers, down hangs up), `dtr` (as
+  idle, with the board's own DTR on a pin dropped at each hang-up so a modem
+  hangs up too). Flow control none, XON/XOFF or RTS/CTS.
+- **The line counts as local** (physical access), so the published default
+  password, the first-boot setup and the sysop node work from it as from
+  the LAN; `line_local = no` for a modem anybody can dial. Three wrong staff
+  passwords in fifteen minutes refuse staff on the line for the rest of the
+  fifteen, since a line has no address to ban.
+- A CONFIG save of `CONFIG serial` made from the serial line keeps the call.
+- The bridge is unchanged.
+
 ### For developers (1.3.0-line.1)
 
 - **Stream caller lines** (`src/core/line.h`, `src/core/bbs_line.cpp`). A
@@ -54,6 +76,20 @@ board yet.
   not by an address; a line marked `F_NOSTAFF` never elevates, whatever is
   typed, and nothing is counted. Stream sessions hold no socket, so the busy
   line's socket budget (`busyFits`) no longer counts them.
+- 1.3.0-line.2 added `Bbs::lineHangup` (the board ends a stream call the
+  way it ends an idle telnet caller: a message, the send-off, then
+  `ended`), `Line::nodes` (DROP from a sysop on a line goes back into its
+  own nodes), and a wrong-staff-password count kept on the `Line`. Nothing
+  remembered "by address" (staff for a week) is given over a stream line,
+  whose "address" is only its name. A UART's RTS and CTS go back to plain
+  GPIOs when it closes, and a DTR pin is set up once rather than at every
+  change.
+- Also in line.2: a call ended through `Line::drop` now gets `Ops::ended`
+  (it did not), so a producer switched off with a call on still learns the
+  call is over: the serial line lowers DTR then, where before a modem was
+  left off-hook until a reboot. `Bbs::unlimited` is public, so the line's
+  own idle limit spares staff and NOLIMITS callers as the core's does. The
+  line's staff lockout runs a whole window from the third wrong try.
 
 ## 1.2.2, 2026-10-07
 

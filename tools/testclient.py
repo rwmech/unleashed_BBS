@@ -2859,6 +2859,278 @@ def test_serial():
     return ok
 
 
+# ---------------------------------------------------------------------------
+# The serial caller line (1.3.0): a terminal on a UART is a caller. On the
+# host the UART is a pty (BBS_SERIAL_DEV2), so the test is the terminal.
+# ---------------------------------------------------------------------------
+
+class _PtyEnd:
+    """A pty master that looks enough like a socket for Caller: recv, sendall,
+    fileno for select, close. EIO on read is the far end gone."""
+    def __init__(self, fd):
+        self.fd = fd
+        os.set_blocking(fd, False)
+
+    def recv(self, n):
+        try:
+            return os.read(self.fd, n)
+        except BlockingIOError:
+            raise
+        except OSError:
+            return b""
+
+    def sendall(self, b):
+        view = memoryview(b)
+        while view:
+            try:
+                k = os.write(self.fd, view)
+                view = view[k:]
+            except BlockingIOError:
+                time.sleep(0.01)
+
+    def fileno(self):
+        return self.fd
+
+    def setblocking(self, flag):
+        pass
+
+    def close(self):
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+class PtyCaller(Caller):
+    """A terminal on the board's serial caller line: a Caller whose 'socket'
+    is the master side of the pty the board opened as its UART. ansi answers
+    the cursor probe the way Caller does; no telnet at all."""
+    def __init__(self, master, ansi=True, utf8=True):
+        self.t0 = time.time()
+        self.s = _PtyEnd(master)
+        self.buf = bytearray()
+        self.ansi = ansi
+        self.utf8 = utf8
+        self.col = 1
+        self.first_probe = None
+
+
+def serial_line_board(port, extra=None, env_extra=None):
+    """A board copy with the serial plugin in caller mode on a fresh pty.
+    Returns (proc, tmp, master fd, slave fd); serial_line_stop tidies up."""
+    import tty
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    edits = {("plugin:serial", "mode"): "caller", ("plugin:serial", "line_node"): str(MAX_NODES),
+             ("plugin:serial", "line_idle"): "1"}
+    edits.update(extra or {})
+    tmp = copy_data()
+    cfg = tmp / "data" / "user" / "system.cfg"
+    cfg.write_text(cfg_with(cfg.read_text(), edits))
+    env = {"BBS_SERIAL_DEV2": os.ttyname(slave)}
+    env.update(env_extra or {})
+    proc = start_copy(tmp, (str(port),), env_extra=env)
+    return proc, tmp, master, slave
+
+
+def serial_line_stop(proc, tmp, master, slave):
+    stop_copy(proc, tmp)
+    for fd in (master, slave):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def test_serial_line():
+    """The serial caller line (1.3.0): a terminal on the UART calls in.
+
+    A key on an idle line answers it on the node the line keeps, detection
+    runs as for telnet (no telnet, though), and the caller logs in. The node
+    is kept from telnet even while the line is idle: with the other nodes
+    full, a telnet caller meets the busy line rather than the line's node.
+    No key for the idle limit hangs the line up and frees the node, and the
+    next key calls again. Fails on the parent: there is no caller line.
+    """
+    print("Serial caller line: a terminal on the UART")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    port = PORT + 3934
+    proc, tmp, master, slave = serial_line_board(port)
+    held = []
+    try:
+        log = copy_log(tmp, "caller line on node")
+        ok = check("the copy starts the serial plugin as a caller line",
+                   f"caller line on node {MAX_NODES}" in log)
+        if not ok:
+            return False
+        # Every other node taken over telnet, with the line idle.
+        for _ in range(MAX_NODES - 1):
+            held.append(Caller(ansi=True, port=port))
+        time.sleep(0.5 + MAX_NODES * 0.05)
+        over = Caller(ansi=True, port=port)
+        ok &= check("with the other nodes full, telnet meets the busy line, not the line's node",
+                    over.wait_for(b"lines are busy", 6))
+        over.close()
+        t = PtyCaller(master)
+        t.send(b"\r")
+        ok &= check("a key on the idle line answers it", t.wait_for(b"Enter your handle", 12))
+        ok &= check("told how it is connected: the serial line, not telnet",
+                    b"--> This connection is not securely encrypted" in plain(t.buf)
+                    and b"\xff\xfb" not in t.buf and b"\xff\xfd" not in t.buf)
+        log = copy_log(tmp, "CONNECT Serial")
+        ok &= check("on the node the line keeps, named Serial",
+                    re.search(rf"node {MAX_NODES} CONNECT Serial", log) is not None)
+        ok &= check("detected as an ANSI terminal over the line",
+                    re.search(rf"node {MAX_NODES} ANSI", log) is not None)
+        for c in held:
+            c.close()
+        held = []
+        ok &= check("and logs in", login(t, "SerialTerm"))
+        ok &= check("on that node", t.node() == str(MAX_NODES))
+        # The idle limit: 1 minute, on the board's clock.
+        t.buf.clear()
+        ok &= check("no key for the idle limit: the line hangs up",
+                    t.wait_for(b"No key for a while", board_secs(60) + 15))
+        log = copy_log(tmp, "caller line hung up", 15)
+        ok &= check("as the board's own hang-up, and the node is freed",
+                    re.search(rf"node {MAX_NODES} hangup: No key for a while", log) is not None
+                    and re.search(rf"node {MAX_NODES} HANGUP \(hangup\)", log) is not None)
+        time.sleep(board_secs(2))
+        t.buf.clear()
+        t.send(b"\r")
+        ok &= check("the next key calls again", t.wait_for(b"Enter your handle", 12))
+        t.close()
+        return ok
+    finally:
+        for c in held:
+            c.close()
+        serial_line_stop(proc, tmp, master, slave)
+
+
+def serial_call(t, secs=20):
+    """Press Enter on the idle line until it answers (it rests a moment after
+    every call), and wait for the handle prompt."""
+    end = time.time() + secs
+    t.buf.clear()
+    while time.time() < end:
+        t.send(b"\r")
+        if t.wait_for(b"Enter your handle", 1.5):
+            return True
+    return False
+
+
+def test_serial_line_xoff():
+    """XON/XOFF on the caller line (1.3.0): output held by XOFF comes when
+    XON does. The core asks a line for input only while there is output
+    room, so an XON read only on the core's asking is never read once XOFF
+    has backed the output up: the code review's deadlock, proved against the
+    first cut (which stripped XON/XOFF in the read callback)."""
+    print("Serial caller line: XON/XOFF")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    port = PORT + 3934
+    proc, tmp, master, slave = serial_line_board(port, {("plugin:serial", "line_flow"): "xonxoff",
+                                                        ("plugin:serial", "line_idle"): "10"})
+    try:
+        copy_log(tmp, "caller line on node")
+        t = PtyCaller(master)
+        ok = check("the line answers", serial_call(t))
+        ok &= check("and logs in", login(t, "SerialFlow"))
+        t.pump(board_secs(3))                              # the login's screens go out first
+        t.send(b"\x13")                                    # XOFF
+        time.sleep(0.3)
+        t.buf.clear()
+        t.send(b"?\r")                                     # a menu: more than the input room
+        t.pump(board_secs(2))
+        ok &= check("XOFF holds the menu and the prompt back", b"Main" not in t.buf)
+        t.buf.clear()
+        t.send(b"\x11")                                    # XON
+        ok &= check("XON lets them out", t.wait_for(b"Main", 6))
+        t.close()
+        return ok
+    finally:
+        serial_line_stop(proc, tmp, master, slave)
+
+
+def test_serial_line_staff_count():
+    """Wrong staff passwords on a stream line are counted (1.3.0). The ban
+    list keys on an address and a line has none (0 is never given a slot),
+    so in the first cut every wrong BYE on the serial line was a free guess.
+    Now three in a window refuse staff on the line, right password or not,
+    for the rest of it. Proved against the first cut, where the fourth call's
+    right password reached the sysop node."""
+    print("Serial caller line: wrong staff passwords count")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop password")
+        return True
+    port = PORT + 3934
+    proc, tmp, master, slave = serial_line_board(port, {("plugin:serial", "line_idle"): "10"})
+    try:
+        copy_log(tmp, "caller line on node")
+        t = PtyCaller(master)
+        ok = True
+        for i in range(3):
+            ok &= check(f"call {i + 1} answers", serial_call(t))
+            ok &= login(t, "SerialGuess")
+            t.send(b"bye wrong-guess\r")
+            t.wait_for(b"NO CARRIER", 8)
+            time.sleep(board_secs(7))                      # the send-off's linger and the rest
+        ok &= check("a fourth call answers", serial_call(t, 25))
+        ok &= login(t, "SerialGuess")
+        t.buf.clear()
+        t.send(f"bye {PASSWORD}\r".encode())
+        ok &= check("and the right password is refused on that line this window",
+                    not t.wait_for(b"SysOp node", 4))
+        log = copy_log(tmp, "staff refused on the Serial line", 6)
+        ok &= check("said on the console", "staff refused on the Serial line" in log)
+        t.close()
+        return ok
+    finally:
+        serial_line_stop(proc, tmp, master, slave)
+
+
+def test_serial_line_dcd():
+    """Hang-up by carrier detect (1.3.0): the line answers only while the
+    carrier pin is active, and the carrier dropping ends the call. The host
+    reads the pin from BBS_HOST_GPIO_DIR/<pin>; active low, as behind a
+    MAX3232, so "0" is carrier. Fails on the parent: there is no caller line.
+    """
+    print("Serial caller line: hang-up by carrier detect")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    import tempfile
+    pins = pathlib.Path(tempfile.mkdtemp(prefix="bbs-gpio-"))
+    pin = pins / "13"
+    pin.write_text("1")                                   # no carrier
+    port = PORT + 3934
+    proc, tmp, master, slave = serial_line_board(
+        port, {("plugin:serial", "line_hangup"): "dcd", ("plugin:serial", "line_pin"): "13"},
+        {"BBS_HOST_GPIO_DIR": str(pins)})
+    try:
+        log = copy_log(tmp, "caller line on node")
+        ok = check("the copy starts the line with hang-up dcd", "hang-up dcd" in log)
+        t = PtyCaller(master)
+        t.send(b"\r")
+        ok &= check("with no carrier, a key does not answer", not t.wait_for(b"DETECTING", board_secs(2)))
+        t.buf.clear()
+        pin.write_text("0")                               # carrier
+        ok &= check("carrier up: the line answers", t.wait_for(b"Enter your handle", 12))
+        pin.write_text("1")                               # carrier gone
+        log = copy_log(tmp, "HANGUP (carrier lost)", 6)
+        ok &= check("carrier down: the call ends and the node is freed",
+                    re.search(rf"node {MAX_NODES} HANGUP \(carrier lost\)", log) is not None)
+        t.close()
+        return ok
+    finally:
+        serial_line_stop(proc, tmp, master, slave)
+        import shutil
+        shutil.rmtree(pins, ignore_errors=True)
+
+
 def test_idle_login():
     print("Handle prompt idle warning (31 s)")
     c = Caller(ansi=True)
@@ -22564,7 +22836,7 @@ GROUPS = {
                   "boot_hold", "boot_notices", "cgnat", "lag_logins",
                   "lag_login_calls", "lag_logoff_calls", "lag_last_calls"],
     # Terminal handling across the three flavours.
-    "terminal":  ["ansi", "petscii", "ascii", "telnet_first", "link_line"],
+    "terminal":  ["ansi", "petscii", "ascii", "telnet_first", "link_line", "serial_line"],
     # 1.1.2: every path the lag audit named, timed with hostio.txt.
     "lag":       ["lag_", "mail_in_place", "config_one_pass", "space_kept", "uploads_pending"],
     # SSH on the S3 profiles (1.1.2): harness.sh --board s3 [--card]. Each
@@ -22673,7 +22945,8 @@ ORDER_NAMES = [
     "test_forms_wide", "test_forms_narrow", "test_forms_ascii_wide", "test_whois_wide",
     "test_config_serial_rows", "test_config_chat_colours", "test_config_announce_desc",
     "test_config_pin_holders", "test_config_forums_grow", "test_config_warn_levels",
-    "test_serial",
+    "test_serial", "test_serial_line", "test_serial_line_dcd", "test_serial_line_xoff",
+    "test_serial_line_staff_count",
     "test_motd", "test_idle_login", "test_busy",
     "test_screens", "test_exit_screen", "test_welcome_connecting", "test_paced_chatin",
     "test_seeded_screens_follow",
