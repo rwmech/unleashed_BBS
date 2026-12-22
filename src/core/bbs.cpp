@@ -53,6 +53,7 @@
 #include "recovery.h"
 #include "silent.h"
 #include "../plugins/chat.h"
+#include "../plugins/announce.h"    // its post's socket, for SYS's count (1.3.0)
 #include "../platform/platform.h"
 #if BBS_HAS_SSH
 #include "sshd.h"
@@ -579,6 +580,7 @@ void Bbs::tick() {
 #endif
     board::silentTick(now);          // the switch and the hours: a compare, and a look once a second
     heapWatch(now);
+    netWatch(now);                   // what lwIP holds, from lwIP's own thread (1.3.0)
     serviceShutdown(now);
     serviceRing(now);
     stackWatch("tail", nullptr);
@@ -2737,6 +2739,119 @@ void Bbs::heapWatch(uint32_t now) {
                   static_cast<unsigned long>(heapLow_),
                   static_cast<unsigned>(publicBusy()));
         break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// socketsKnown: the lwIP sockets the board itself holds at this moment, for
+// SYS's count of what it can account for (1.3.0). The listeners, every
+// session's own socket (not an SSH link's, whose descriptor is an eventfd and
+// whose socket the SSH task holds), the SSH task's, the backup window's,
+// port mapping's exchange and announce's post. Everything in src/ that opens
+// a socket is on this list; a new one must be added, or every board using it
+// reports a leak.
+// ---------------------------------------------------------------------------
+uint8_t Bbs::socketsKnown() const {
+    uint32_t n = (lfd_ >= 0) ? 1u : 0u;
+#if BBS_HAS_SSH
+    if (sshLfd_ >= 0) ++n;
+    n += sshd::socketsHeld();
+#endif
+    for (const Session* o : all_) {
+#if BBS_HAS_SSH
+        if (o->link) continue;
+#endif
+        if (o->fd >= 0) ++n;
+    }
+    n += backup_.sockets();
+    if (portmap::status().asking) ++n;
+    n += announce::sockets();
+    return static_cast<uint8_t>(n > 255 ? 255 : n);
+}
+
+uint8_t Bbs::knownTramp(void* self) { return static_cast<const Bbs*>(self)->socketsKnown(); }
+
+// ---------------------------------------------------------------------------
+// netWatch: the network stack's own figures (plat::netStats), once every two
+// seconds, and the console told when they say something (1.3.0).
+//
+// The lag on HQ (2026-10-09) was state that built up over hours and went
+// with a reboot, invisible to every figure the board printed: SYS's heap is
+// internal RAM, and on an S3 with PSRAM lwIP lives in PSRAM. So the board now
+// says what it never could:
+//
+//   - a socket that is open and that nothing on the board holds, which is a
+//     leaked socket by definition. The board's own count is taken as the
+//     walk is posted (plat::netSample), and the figure is the least over each
+//     30 s window, because a connection being accepted or closed between the
+//     two readings is a moment's mismatch where a leak is in every reading.
+//     A reading where the board holds more than lwIP has is that moment the
+//     other way round and is skipped rather than counted as none. Said on
+//     the console when it changes.
+//   - a new most-yet of connections or held received packets, at most once a
+//     minute, so a board left running with a serial capture leaves a trail
+//     that rises if anything is building up and stops if nothing is.
+//   - lwIP's own thread not answering a walk for 10 s, once each time.
+//
+// On the host the count is the process's sockets from /proc, so the same
+// arithmetic runs there and the test proves it. Costs a compare a pass; the
+// walk of lwIP's lists is on lwIP's own thread.
+// ---------------------------------------------------------------------------
+void Bbs::netWatch(uint32_t now) {
+    plat::netSample(now, knownTramp, this);
+    if (netLookAt_ && plat::since(now, netLookAt_) < 2000) return;
+    netLookAt_ = now ? now : 1;
+    const plat::NetStats n = plat::netStats();
+
+    if (n.waitMs >= 10000) {
+        if (!netStuckSaid_) {
+            netStuckSaid_ = true;
+            plat::log("net: lwIP's thread has not answered for %u s (%u posts refused since boot)",
+                      static_cast<unsigned>(n.waitMs / 1000), static_cast<unsigned>(n.postFails));
+        }
+        return;
+    }
+    if (netStuckSaid_ && !n.waitMs) {
+        netStuckSaid_ = false;
+        plat::log("net: lwIP's thread is answering again (%u ms)", static_cast<unsigned>(n.answerMs));
+    }
+    if (!n.valid || n.at == netSeenAt_) return;          // nothing new since the last look
+    netSeenAt_ = n.at;
+
+    if (n.known <= n.socks) {
+        const uint8_t loose = static_cast<uint8_t>(n.socks - n.known);
+        if (loose < netWinMin_) netWinMin_ = loose;
+    }
+    if (!netWinAt_) netWinAt_ = netLookAt_;
+    if (plat::since(now, netWinAt_) >= 30000) {
+        const uint8_t was = netLoose_;
+        if (netWinMin_ != 0xFF) {                         // a window with no usable reading keeps the last
+            netLoose_ = netWinMin_;
+            netWindowed_ = true;
+        }
+        netWinMin_ = 0xFF;
+        netWinAt_  = netLookAt_;
+        if (netLoose_ != was)
+            plat::log("net: %u socket%s open that nothing on the board holds (%u of %u open)",
+                      static_cast<unsigned>(netLoose_), netLoose_ == 1 ? "" : "s",
+                      static_cast<unsigned>(n.socks), static_cast<unsigned>(n.sockMax));
+    }
+
+    if (n.lwip && (n.tcpPeak > netSaidTcp_ || n.heldPeak > netSaidHeld_) &&
+        (!netSaidAt_ || plat::since(now, netSaidAt_) >= 60000)) {
+        netSaidAt_   = now ? now : 1;
+        netSaidTcp_  = n.tcpPeak;
+        netSaidHeld_ = n.heldPeak;
+        plat::log("net: most yet %u connections, %u packets held; now %u up, %u opening, "
+                  "%u closing, %u time-wait, %u resending, %u held, %u queued to send, "
+                  "%u waiting accept, %u of %u sockets, answered in %u ms",
+                  static_cast<unsigned>(n.tcpPeak), static_cast<unsigned>(n.heldPeak),
+                  static_cast<unsigned>(n.up), static_cast<unsigned>(n.opening),
+                  static_cast<unsigned>(n.closing), static_cast<unsigned>(n.timeWait),
+                  static_cast<unsigned>(n.resending), static_cast<unsigned>(n.held),
+                  static_cast<unsigned>(n.txQueued), static_cast<unsigned>(n.backlog),
+                  static_cast<unsigned>(n.socks), static_cast<unsigned>(n.sockMax),
+                  static_cast<unsigned>(n.answerMs));
     }
 }
 

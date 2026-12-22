@@ -209,6 +209,7 @@ struct ChipInfo {
     uint32_t psram     = 0;    // the PSRAM chip, bytes; 0 none
     uint32_t psramHeap = 0;    // of it, mapped and given to the heap
     uint32_t psramFree = 0;
+    uint32_t psramLow  = 0;    // its lowest since boot (1.3.0: lwIP and Wi-Fi live there on an S3)
     uint32_t heapFree  = 0;    // internal RAM, as heap() counts it; 0 unknown
     uint32_t heapLow   = 0;    // its lowest since boot
     static constexpr uint16_t kNoRev = 0xFFFF;
@@ -246,6 +247,62 @@ struct NetInfo {
 #endif
 };
 NetInfo netInfo();
+
+// ---------------------------------------------------------------------------
+// netSample / netStats: what the network stack itself is holding (1.3.0),
+// for SYS's "Sockets", "TCP" and "Rx held" rows and the console's "net:"
+// lines.
+//
+// Why it exists: on an S3 with PSRAM, CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP
+// puts every lwIP allocation (connections, sockets, received packets) and the
+// Wi-Fi driver's receive buffers in PSRAM, and lwIP here has no fixed pools
+// (MEMP_MEM_MALLOC). So SYS's "Heap free", which is internal RAM, cannot see
+// the network stack grow at all: HQ's flat heap over six hours of a degrading
+// board ruled out nothing (2026-10-09). This is the view that can.
+//
+// netSample is the loop's, every pass: at most every 2 s it posts one walk to
+// lwIP's own thread with tcpip_try_callback, which never waits, and collects
+// the last one's answer. The walk reads only lwIP's lists from inside lwIP's
+// thread (no lock to take, nothing freed under it) and costs microseconds.
+// netStats is the last answer. lwip is false on the host, which counts its
+// sockets from /proc and has no lwIP to walk.
+//
+// held is received data lwIP is keeping for somebody: segments out of order,
+// data a connection refused, and segments waiting in a socket that nobody has
+// read yet. On Wi-Fi each one is a driver receive buffer
+// (CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM of them, 16 here), so held climbing
+// towards that figure is the board about to drop packets, ping included.
+// ---------------------------------------------------------------------------
+struct NetStats {
+    bool     lwip     = false;  // the TCP and held figures are real
+    bool     valid    = false;  // a walk has answered (always on the host)
+    uint8_t  socks    = 0;      // sockets open
+    uint8_t  sockMax  = 0;      // the table's size
+    uint8_t  listen   = 0;      // TCP listeners
+    uint8_t  opening  = 0;      // SYN_SENT, SYN_RCVD
+    uint8_t  up       = 0;      // ESTABLISHED
+    uint8_t  closing  = 0;      // FIN_WAIT_1/2, CLOSING, CLOSE_WAIT, LAST_ACK
+    uint8_t  timeWait = 0;
+    uint8_t  backlog  = 0;      // connections lwIP accepted that nobody has accept()ed
+    uint8_t  rxBufs   = 0;      // the Wi-Fi driver's receive buffers, for scale; 0 unknown
+    uint8_t  resending = 0;     // connections retransmitting now: the far end, or the air, is losing packets
+    uint16_t held     = 0;      // received pbufs lwIP is keeping (see above)
+    uint16_t txQueued = 0;      // pbufs queued to send, all connections
+    uint8_t  tcpPeak  = 0;      // the most connections (not listeners) since boot
+    uint8_t  sockPeak = 0;
+    uint16_t heldPeak = 0;
+    uint8_t  known    = 0;      // what the board said it held when this walk was posted
+    uint16_t answerMs = 0;      // how long lwIP's thread took to answer this walk
+    uint16_t postFails = 0;     // walks lwIP's mailbox refused since boot (board)
+    uint32_t waitMs   = 0;      // a walk out and not answered this long; 0 none out
+    uint32_t at       = 0;      // millis the walk was collected, never 0 once one has been
+};
+// known is asked at the moment a walk is posted, so the board's own count and
+// lwIP's are taken as close together as the stack allows; netSample calls it
+// only then (every 2 s), never every pass. Only after Bbs::begin: posting
+// asserts on a tcpip thread that has not started.
+void     netSample(uint32_t now, uint8_t (*known)(void*), void* ctx);
+NetStats netStats();
 
 // ---------------------------------------------------------------------------
 // gatewayIp: the default router's IPv4 address in network byte order, 0

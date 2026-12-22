@@ -59,6 +59,8 @@
 // inet_addr for the stand-in router (gatewayIp), and htonl for the host
 // Ethernet's address on a board profile that has one.
 #include <arpa/inet.h>
+#include <sys/socket.h>            // netSample: the deliberate leak (1.3.0)
+#include <netinet/in.h>
 
 namespace {
 std::string g_fsBase   = "../data";
@@ -298,6 +300,58 @@ NetInfo netInfo() {
 #endif
     return n;
 }
+
+// netSample / netStats (1.3.0): the host has no lwIP to walk, so only the
+// socket count is real: this process's descriptors that are sockets, read
+// from /proc on netSample's 2 s clock, as the board's walk is. lwip stays
+// false and the TCP rows say so; the count of what the board holds goes
+// through the same netWatch arithmetic as the board's, so the host proves
+// it. The host's own radio (linkradio_host.cpp) is a UDP socket the board's
+// ESP-NOW is not, so it counts as known here. The table size is the board's,
+// so the row reads the way the board's does.
+//
+// BBS_HOST_LEAK_SOCKET=1 opens one socket at the first sample and never
+// closes it: a leak on purpose, for the test that proves SYS and the console
+// say so (test_sockets_failure_paths).
+uint8_t hostRadioSockets();               // linkradio_host.cpp
+
+namespace {
+NetStats g_net;
+uint32_t g_netAt = 0;
+bool     g_netEver = false;
+int      g_netLeak = -2;                  // -2 not decided yet
+}
+
+void netSample(uint32_t now, uint8_t (*known)(void*), void* ctx) {
+    if (g_netLeak == -2) {
+        const char* v = getenv("BBS_HOST_LEAK_SOCKET");
+        g_netLeak = (v && *v == '1') ? socket(AF_INET, SOCK_DGRAM, 0) : -1;
+    }
+    if (g_netEver && since(now, g_netAt) < 2000) return;
+    g_netEver = true;
+    g_netAt   = now;
+    NetStats n;
+    n.valid   = true;
+    n.sockMax = 16;
+    n.known   = static_cast<uint8_t>((known ? known(ctx) : 0) + hostRadioSockets());
+    DIR* d = opendir("/proc/self/fd");
+    if (!d) return;
+    char path[64], link[64];
+    unsigned socks = 0;
+    while (dirent* e = readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(path, sizeof(path), "/proc/self/fd/%.32s", e->d_name);
+        ssize_t k = readlink(path, link, sizeof(link) - 1);
+        if (k > 0 && !strncmp(link, "socket:", 7)) ++socks;
+    }
+    closedir(d);
+    n.socks    = static_cast<uint8_t>(socks > 255 ? 255 : socks);
+    n.sockPeak = g_net.sockPeak > n.socks ? g_net.sockPeak : n.socks;
+    n.at       = now ? now : 1;
+    g_net = n;
+}
+
+NetStats netStats() { return g_net; }
 
 // ---------------------------------------------------------------------------
 // The stand-in router, for the port-mapping tests (src/core/portmap.*).

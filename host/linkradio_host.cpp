@@ -173,6 +173,14 @@ size_t pow2(uint8_t n) {
 
 }  // namespace
 
+// hostRadioSockets: the host radio's UDP socket, open or not, for the host's
+// count of the sockets the board holds (platform_host.cpp, netSample). The
+// board's ESP-NOW is not a socket, so nothing on the board needs this.
+uint8_t hostRadioSockets() {
+    std::lock_guard<std::mutex> g(g_mx);
+    return g_fd >= 0 ? 1 : 0;
+}
+
 bool linkRadioStart(uint8_t ctrlSlots, uint8_t bulkSlots) {
     std::lock_guard<std::mutex> g(g_mx);
     if (g_fd >= 0) return true;

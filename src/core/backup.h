@@ -138,6 +138,9 @@ public:
     // line rather than a login to a board about to change.
     bool holding()   const { return st_ == St::Hold || job_ == Job::Hold; }
     bool restoring() const { return holding() || st_ == St::Apply || job_ == Job::Apply; }
+    // How many lwIP sockets the window holds now: its listener and a client.
+    // For SYS's socket count (1.3.0), which accounts for every one it can.
+    uint8_t sockets() const { return static_cast<uint8_t>((lfd_ >= 0) + (cfd_ >= 0)); }
     // holdTell: the window's client is told it waits, how many for, and
     // that the sysop can apply it now. The reply goes out in chunks from
     // here, so what it finally says follows on the same connection.

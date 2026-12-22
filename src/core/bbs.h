@@ -867,6 +867,7 @@ private:
     void statRow(Session& s, const char* label, const char* value, Color c = Color::LightGreen,
                  const char* note = nullptr);
     void statNum(Session& s, const char* label, uint32_t value, const char* note = nullptr);
+    bool statFits(Session& s, const char* value, const char* note);
     // statKept: a figure that is kept rather than read now (core/space.h,
     // 1.1.2), with the trailing "." that says so. keptNote: the one line
     // under them saying when they were taken and how to take them again.
@@ -878,6 +879,9 @@ private:
     void serviceWait(Session& s, uint32_t now);
     void rowSection(Session& s, const char* name);
     bool rowSys(Session& s);
+    void    netWatch(uint32_t now);        // the stack's figures, and the console told (1.3.0)
+    uint8_t socketsKnown() const;          // the sockets the board itself holds now
+    static uint8_t knownTramp(void* self); // socketsKnown, for plat::netSample
     // HARDWARE (bbs_hardware.cpp, 1.1.1): the board's spec sheet, for every
     // caller, with the live figures for staff. hwRow is line k of the
     // section, shared with SYS so the two cannot drift; false past the end.
@@ -1302,6 +1306,20 @@ private:
     uint8_t   noticeOwed_  = 0xFF;
     uint16_t  bootCrashes_ = 0;      // how many are in the reboot log
     uint8_t   peakNodes_   = 0;      // most nodes busy at once since boot
+    // The network stack's own figures (1.3.0, plat::netStats): sockets open
+    // that nothing on the board holds, as the least seen over each half
+    // minute (a connection on its way in or out is a moment's mismatch, a
+    // leaked socket is every reading), and what the console was last told.
+    uint8_t   netLoose_    = 0;      // the last whole window's least
+    uint8_t   netWinMin_   = 0xFF;   // this window's least so far
+    uint32_t  netWinAt_    = 0;      // when this window began
+    uint32_t  netLookAt_   = 0;      // the last 2 s look
+    uint8_t   netSaidTcp_  = 0;      // the peaks the console was last told
+    uint16_t  netSaidHeld_ = 0;
+    uint32_t  netSaidAt_   = 0;
+    uint32_t  netSeenAt_   = 0;      // the walk last looked at (NetStats::at)
+    bool      netWindowed_ = false;  // a whole window has been judged
+    bool      netStuckSaid_ = false; // the console told lwIP's thread is not answering
 #ifdef BBS_HAS_LCD
     uint32_t  loadWorkUs_  = 0;      // takeLoad(): every pass's work, summed
     uint32_t  loadPeakUs_  = 0;      // and the longest since the panel looked

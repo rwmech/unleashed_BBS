@@ -111,6 +111,7 @@ const char* why(const ssh::Link* l);
 // For SYS and HARDWARE (staff).
 uint8_t     inUse();          // links not Free
 uint8_t     lingering();      // sockets the task still holds for sessions already gone
+uint8_t     socketsHeld();    // every socket the task holds now (SYS's count, 1.3.0)
 // cap: how many may be on at once as things stand, never below inUse().
 // boardCap: the ceiling, the lower of BBS_SSH_MAX and ssh_lines (CONFIG
 // network). Both are the loop's: the SSH task always walks all BBS_SSH_MAX

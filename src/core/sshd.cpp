@@ -968,6 +968,16 @@ uint8_t lingering() {
     return n;
 }
 
+// socketsHeld: the sockets the task holds now, live or lingering, for SYS's
+// count of what the board can account for (1.3.0). l.sock is the task's to
+// change, so this is a moment's reading; SYS takes the least over half a
+// minute, which a slot changing hands cannot fool.
+uint8_t socketsHeld() {
+    uint8_t n = 0;
+    for (const Link& l : g_link) if (stateOf(l) != LState::Free && l.sock >= 0) ++n;
+    return n;
+}
+
 bool gone(const ssh::Link* l) {
     return !l || l->taskDone.load(std::memory_order_acquire);
 }

@@ -108,6 +108,7 @@
  * text is in the LICENSE file at the top of this repository.
  * ===========================================================================
  */
+#include "announce.h"
 #include "../core/bbs.h"
 #include "../core/bbs_util.h"
 #include "../core/plugin.h"
@@ -1611,6 +1612,13 @@ void setting(const char* key, char* out, size_t n) {
 }
 
 } // namespace
+
+// announce::sockets: the post's socket, open or not, for SYS's count of the
+// sockets the board holds (1.3.0, Bbs::socketsKnown). Counted rather than
+// left to the half-minute window: with four directories each allowed ten
+// seconds, one dead directory after another keeps it open for most of a
+// window, which would read as a leak (the code review).
+uint8_t announce::sockets() { return g_fd >= 0 ? 1 : 0; }
 
 extern const Plugin kAnnouncePlugin = {
     // off until somebody switches it on: this is the one thing that talks out
