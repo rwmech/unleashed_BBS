@@ -619,6 +619,13 @@ void Bbs::statRow(Session& s, const char* label, const char* value, Color c, con
     rowEnd(s, col);
 }
 
+// statFits: whether statRow's row for this value and note fits the caller's
+// row width: the 13 column label, the value padded to 9, a space and the note.
+bool Bbs::statFits(Session& s, const char* value, const char* note) {
+    const size_t v = strlen(value);
+    return 13 + (v > 9 ? v : 9) + 1 + strlen(note) <= rowWidth(s);
+}
+
 void Bbs::statNum(Session& s, const char* label, uint32_t value, const char* note) {
     char num[16];
     fmtCommas(value, num, sizeof(num));
@@ -2757,7 +2764,7 @@ bool Bbs::rowSys(Session& s) {
     // rows (bbs_hardware.cpp), as many lines as the width makes them, less
     // the heap rows "memory" already has. When hwRow is done, i jumps to
     // the rule and the footer.
-    constexpr uint8_t kSysHw = 34, kSysTail = 200;
+    constexpr uint8_t kSysHw = 37, kSysTail = 200;
     if (i > kSysHw && i < kSysTail) {
         if (hwRow(s, static_cast<uint8_t>(i - kSysHw - 1), true)) return true;
         i = kSysTail;
@@ -2943,7 +2950,11 @@ bool Bbs::rowSys(Session& s) {
 
         case 9:  rowSection(s, "memory"); return true;
         case 10:
-            if (h.heapFree) statNum(s, "Heap free", h.heapFree, "bytes");
+            // "internal" (1.3.0): on a board with PSRAM the network stack is
+            // not in this figure at all (see "Rx held" and HARDWARE's PSRAM
+            // low), and a flat one was once read as proof that it was not
+            // growing.
+            if (h.heapFree) statNum(s, "Heap free", h.heapFree, "bytes, internal");
             else            statRow(s, "Heap free", "-", Color::DarkGrey, "host build");
             return true;
         case 11:
@@ -3131,6 +3142,84 @@ bool Bbs::rowSys(Session& s) {
             // where a sysop looks first when something about staff is odd.
             const bool held = bans_.staffHeld(at);
             statNum(s, "IP bans", live, held ? "staff held" : live ? "active" : nullptr);
+            return true;
+        }
+        // What the network stack itself holds (1.3.0, plat::netStats). The
+        // heap above is internal RAM, and on a board with PSRAM lwIP lives in
+        // PSRAM, so the heap cannot show the stack growing; these can. On the
+        // host there is no lwIP: the socket count is this process's, and the
+        // two lwIP rows say so. Each note has a 40-column form inside the 16
+        // characters a 39-column row leaves after the value.
+        // The network stack's own figures (1.3.0), read on lwIP's thread
+        // every two seconds (plat::netStats). Each note has a long form and a
+        // short one, the long one only where the whole row fits the caller's
+        // width: statRow pads and never cuts.
+        case 34: {
+            const plat::NetStats n = plat::netStats();
+            if (!n.valid) { statRow(s, "Sockets", "-", Color::DarkGrey, "not read yet"); return true; }
+            snprintf(num, sizeof(num), "%u of %u", static_cast<unsigned>(n.socks), static_cast<unsigned>(n.sockMax));
+            char wide[48], narrow[24];
+            Color c = Color::LightGreen;
+            if (n.waitMs >= 10000) {
+                c = Color::Yellow;
+                snprintf(wide, sizeof(wide), "as of %u s ago, no answer since",
+                         static_cast<unsigned>(n.waitMs / 1000));
+                snprintf(narrow, sizeof(narrow), "%u s old", static_cast<unsigned>(n.waitMs / 1000));
+            } else if (netLoose_) {
+                c = Color::Yellow;
+                snprintf(wide, sizeof(wide), "%u not the board's, peak %u",
+                         static_cast<unsigned>(netLoose_), static_cast<unsigned>(n.sockPeak));
+                snprintf(narrow, sizeof(narrow), "%u not board's", static_cast<unsigned>(netLoose_));
+            } else {
+                // "All the board's" only once a whole 30 s window has been
+                // judged: before that nothing has been compared.
+                snprintf(wide, sizeof(wide), netWindowed_ ? "peak %u, all the board's" : "peak %u",
+                         static_cast<unsigned>(n.sockPeak));
+                snprintf(narrow, sizeof(narrow), "peak %u", static_cast<unsigned>(n.sockPeak));
+            }
+            statRow(s, "Sockets", num, c, statFits(s, num, wide) ? wide : narrow);
+            return true;
+        }
+        case 35: {
+            const plat::NetStats n = plat::netStats();
+            if (!n.lwip || !n.valid) { statRow(s, "TCP", "-", Color::DarkGrey, n.lwip ? "not read yet" : "board only"); return true; }
+            snprintf(num, sizeof(num), "%u up", static_cast<unsigned>(n.up));
+            char wide[80], narrow[24];
+            int k = snprintf(wide, sizeof(wide), "%u opening, %u closing, %u time-wait, peak %u",
+                             static_cast<unsigned>(n.opening), static_cast<unsigned>(n.closing),
+                             static_cast<unsigned>(n.timeWait), static_cast<unsigned>(n.tcpPeak));
+            // Resending is the one worth the room when there is any: a
+            // caller's connection losing packets, on the air or beyond.
+            if (n.resending && k > 0 && static_cast<size_t>(k) < sizeof(wide)) {
+                char rs[20];
+                snprintf(rs, sizeof(rs), ", %u resending", static_cast<unsigned>(n.resending));
+                char both[100];
+                snprintf(both, sizeof(both), "%s%s", wide, rs);
+                if (statFits(s, num, both) && strlen(both) < sizeof(wide)) memcpy(wide, both, strlen(both) + 1);
+            }
+            snprintf(narrow, sizeof(narrow), "%u more, pk %u",
+                     static_cast<unsigned>(n.opening + n.closing + n.timeWait),
+                     static_cast<unsigned>(n.tcpPeak));
+            statRow(s, "TCP", num, Color::LightGreen, statFits(s, num, wide) ? wide : narrow);
+            return true;
+        }
+        case 36: {
+            const plat::NetStats n = plat::netStats();
+            if (!n.lwip || !n.valid) { statRow(s, "Rx held", "-", Color::DarkGrey, n.lwip ? "not read yet" : "board only"); return true; }
+            snprintf(num, sizeof(num), "%u", static_cast<unsigned>(n.held));
+            // Yellow at half the Wi-Fi driver's receive buffers, red at three
+            // quarters: past that the radio starts dropping what arrives, a
+            // ping included. The figure counts lwIP's packet buffers, which
+            // is a buffer each for what came in off the air.
+            const unsigned rx = n.rxBufs;
+            const Color c = rx && n.held * 4u >= rx * 3u ? Color::LightRed
+                          : rx && n.held * 2u >= rx      ? Color::Yellow
+                                                         : Color::LightGreen;
+            char wide[48], narrow[16];
+            snprintf(wide, sizeof(wide), "packets, peak %u; Wi-Fi has %u buffers",
+                     static_cast<unsigned>(n.heldPeak), rx);
+            snprintf(narrow, sizeof(narrow), "peak %u", static_cast<unsigned>(n.heldPeak));
+            statRow(s, "Rx held", num, c, rx && statFits(s, num, wide) ? wide : narrow);
             return true;
         }
 

@@ -17392,6 +17392,283 @@ def page_all(c, until, secs=30):
     return until in c.buf
 
 
+def sock_fds(pid):
+    """How many of process pid's descriptors are sockets, or -1. Files and
+    pipes are left out, because the board opens and closes those as it works
+    (a screen, the caller log) and only a socket is the question."""
+    n = 0
+    try:
+        names = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return -1
+    for e in names:
+        try:
+            if os.readlink(f"/proc/{pid}/fd/{e}").startswith("socket:"):
+                n += 1
+        except OSError:
+            pass
+    return n
+
+
+def sock_settle(pid, want, secs):
+    """Wait until pid holds want sockets or fewer; what it holds at the end."""
+    end = time.time() + secs
+    n = sock_fds(pid)
+    while time.time() < end and n > want:
+        time.sleep(0.25)
+        n = sock_fds(pid)
+    return n
+
+
+def _raw(port, source=None):
+    return socket.create_connection((HOST, port), timeout=5,
+                                    source_address=(source, 0) if source else None)
+
+
+def _rst(sk):
+    """Close with a reset rather than a FIN, the way a scanner or a crashed
+    client leaves."""
+    import struct
+    try:
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    except OSError:
+        pass
+    sk.close()
+
+
+def _read_closed(sk, secs):
+    """Read until the far end closes; (what came, closed)."""
+    sk.settimeout(0.2)
+    got = bytearray()
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            d = sk.recv(4096)
+        except socket.timeout:
+            continue
+        except OSError:
+            return bytes(got), True
+        if not d:
+            return bytes(got), True
+        got += d
+    return bytes(got), False
+
+
+def _read_until(sk, pat, secs):
+    """Read until pat has arrived, the far end closes or secs pass."""
+    sk.settimeout(0.2)
+    got = bytearray()
+    end = time.time() + secs
+    while time.time() < end and pat not in got:
+        try:
+            d = sk.recv(4096)
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        if not d:
+            break
+        got += d
+    return bytes(got)
+
+
+def test_sockets_failure_paths():
+    """No socket outlives the call that opened it, on any path that ends a
+    call early (1.3.0, the HQ lag).
+
+    HQ, port-forwarded and listed, went slow over hours and recovered only
+    with a reboot, with SYS's heap flat throughout: on an S3 the network
+    stack lives in PSRAM, which that figure leaves out, so a leak on a
+    failure path was never ruled out. A board the internet can reach is the
+    one that sees failures: scanners connecting and dropping, resets,
+    half-closed connections, callers past the busy line, banned addresses,
+    and on an SSH board refused SSH handshakes. Each is driven a few hundred
+    times at a copy of the board and its socket count, read from /proc, must
+    come back to where it started. And SYS's Sockets row must agree with
+    /proc, which is what the board itself would show a sysop.
+
+    The host is Linux, not lwIP: this proves the board closes every socket
+    it opens on these paths. What lwIP then does with a closed connection is
+    the board's own SYS rows' job (TCP, Rx held), on the bench."""
+    print("Sockets: every failure path gives its socket back")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    port = PORT + 3970
+    ssh = os.environ.get("BBS_HOST_BOARD") in SSH_BOARDS
+    # Nothing on the copy that opens sockets of its own on a timer: the
+    # directory heartbeat, the link's radio, port mapping. Their exchanges
+    # come and go and would blur the count; their own suites cover them
+    # (test_announce_reliable counts announce's descriptors).
+    edits = {("plugin:announce", "enabled"): "no",
+             ("plugin:link", "enabled"): "no",
+             ("plugin:doors", "enabled"): "no",
+             ("", "port_map"): "no"}
+    if ssh:
+        edits[("", "ssh_lines")] = "2"      # two SSH callers at once fill it
+        edits[("", "ssh_port")] = "0"       # the shared port only: the harness board has the other
+    tmp, proc = lag_board(port, edits=edits)
+    pid = board_pid(tmp)
+    ok = check("a copy of the board", pid is not None)
+    held = []
+    try:
+        time.sleep(1.0)
+        base = sock_settle(pid, 1, 5)
+        # Exactly the listener: anything else open at the start would
+        # loosen every check below by that much.
+        ok &= check("it starts with its listener and nothing else (%d)" % base, base == 1)
+
+        # ---- connect and hang up during the settle, 200 times --------------
+        for _ in range(200):
+            _raw(port).close()
+        # ---- and with a reset, 100 times ----------------------------------
+        for _ in range(100):
+            _rst(_raw(port))
+        # ---- a telnet hello, then the sending side shut, never read -------
+        for _ in range(60):
+            sk = _raw(port)
+            sk.sendall(b"\xff\xfb\x18\xff\xfb\x1f")
+            sk.shutdown(socket.SHUT_WR)
+            held.append(sk)
+        time.sleep(1.0)
+        for sk in held:
+            sk.close()
+        held = []
+        # ---- a caller who vanishes while the welcome is still coming ------
+        for _ in range(20):
+            c = Caller(ansi=True, port=port)
+            c.wait_for(b"DETECTING", 5)
+            _rst(c.s)
+        n = sock_settle(pid, base, board_secs(20))
+        ok &= check("settle, resets, half-closes and vanished callers leave nothing (%d, %d before)"
+                    % (n, base), 1 <= n <= base)
+
+        # ---- every line taken, then the busy line, then 40 past it ---------
+        for _ in range(11):                       # ten nodes and the busy line, silent
+            held.append(_raw(port))
+        time.sleep(0.6)
+        busy = 0
+        for _ in range(40):
+            sk = _raw(port)
+            got, closed = _read_closed(sk, 3)
+            if closed and b"BUSY" in got:
+                busy += 1
+            sk.close()
+        ok &= check("the callers past the busy line were told and dropped (%d of 40)" % busy,
+                    busy >= 35)
+        for sk in held:
+            _rst(sk)
+        held = []
+        n = sock_settle(pid, base, board_secs(25))
+        ok &= check("the full board and the overflow leave nothing (%d)" % n, 1 <= n <= base)
+
+        # ---- an address banned, then 60 calls from it ---------------------
+        for _ in range(3):
+            c = Caller(ansi=True, source="127.0.0.2", port=port)
+            c.wait_for(b"Enter your handle", 10)
+            login(c, "Sockmall")
+            c.send(b"bye wrongpassword\r")
+            c.wait_closed(board_secs(25))
+            c.close()
+        dropped = 0
+        for _ in range(60):
+            try:
+                sk = _raw(port, "127.0.0.2")
+            except OSError:
+                continue
+            got, closed = _read_closed(sk, 2)
+            if closed and not got:
+                dropped += 1
+            sk.close()
+        ok &= check("the banned address is dropped at the door (%d of 60)" % dropped, dropped >= 55)
+        ok &= check("and the board says so", "BANNED 127.0.0.2 dropped" in copy_text(tmp))
+        n = sock_settle(pid, base, board_secs(25))
+        ok &= check("the ban leaves nothing (%d)" % n, 1 <= n <= base)
+
+        # ---- SSH refused, and SSH abandoned mid-handshake (an SSH board) ---
+        if ssh:
+            hello = b"SSH-2.0-SockTest_1.0\r\n"
+            for src in ("127.0.0.3", "127.0.0.4"):        # ssh_lines 2: both lines held
+                sk = _raw(port, src)
+                sk.sendall(hello)
+                held.append(sk)
+            time.sleep(1.0)
+            full = 0
+            for _ in range(40):
+                sk = _raw(port, "127.0.0.5")
+                sk.sendall(hello)
+                # Read only as far as the refusal, then hang up: the board's
+                # side waits up to three seconds for the client to go, and
+                # forty of those in a row is two minutes for nothing.
+                got = _read_until(sk, b"SSH-2.0-", 4)
+                if b"SSH-2.0-" in got:
+                    full += 1
+                sk.close()
+            ok &= check("an SSH caller past the lines is refused in SSH (%d of 40)" % full, full >= 35)
+            ok &= check("because the lines were full, as the board says",
+                        "SSH from 127.0.0.5 refused" in copy_text(tmp))
+            for sk in held:
+                _rst(sk)
+            held = []
+            n = sock_settle(pid, base, board_secs(30))
+            ok &= check("refused SSH leaves nothing (%d)" % n, 1 <= n <= base)
+            for _ in range(30):                           # a handshake begun and dropped
+                sk = _raw(port, "127.0.0.6")
+                sk.sendall(hello)
+                time.sleep(0.05)
+                _rst(sk)
+            n = sock_settle(pid, base, board_secs(30))
+            ok &= check("SSH handshakes abandoned leave nothing (%d)" % n, 1 <= n <= base)
+        else:
+            print("  SKIP  the SSH legs need an SSH profile (harness.sh --board s3)")
+
+        # ---- nothing above made the board think a socket had leaked ------
+        # Its own arithmetic (socketsKnown against the count, the least over
+        # each half minute) ran through every leg: a socket it holds and
+        # failed to count would be said here, which is the false alarm a
+        # sysop would chase.
+        ok &= check("and the board never thought one had leaked",
+                    "nothing on the board holds" not in copy_text(tmp))
+
+        # ---- and the board's own count agrees ----------------------------
+        s, on = copy_sysop("Socksysop", port)
+        ok &= check("the copy's sysop", on)
+        if on:
+            row = sys_row(s, "Sockets")
+            want = sock_fds(pid)
+            m = re.match(r"(\d+) of (\d+)", row)
+            ok &= check("SYS shows the sockets open (%r, %d by /proc)" % (row, want),
+                        m is not None and int(m.group(1)) == want)
+            tcp = sys_row(s, "TCP")
+            ok &= check("and says the TCP figures are the board's (%r)" % tcp, "board only" in tcp)
+        s.close()
+
+        # ---- a socket leaked on purpose is seen, said and shown -----------
+        # BBS_HOST_LEAK_SOCKET opens one at the first sample and never
+        # closes it. Without this the yellow row and the console line are
+        # code no test reaches.
+        ltmp, lproc = lag_board(PORT + 3971, edits=edits, env={"BBS_HOST_LEAK_SOCKET": "1"})
+        try:
+            said = copy_log(ltmp, "1 socket open that nothing on the board holds", board_secs(75) + 5)
+            ok &= check("a leaked socket is said on the console within a window or two",
+                        "1 socket open that nothing on the board holds" in said)
+            ls, lon = copy_sysop("Socksysop", PORT + 3971)
+            if lon:
+                row = sys_row(ls, "Sockets")
+                ok &= check("and SYS shows it (%r)" % row, "1 not the board's" in row or "1 not board's" in row)
+            ls.close()
+        finally:
+            stop_copy(lproc, ltmp)
+    finally:
+        for sk in held:
+            try:
+                sk.close()
+            except OSError:
+                pass
+        stop_copy(proc, tmp)
+    return ok
+
+
 def test_time_warn_in_plugins():
     """The time warnings reach a caller inside a plugin (1.1.2, found on TRA).
 
@@ -23618,6 +23895,9 @@ GROUPS = {
     # Packet radio (1.3.0): each test runs tools/fake_tnc.py and a board copy
     # pointed at it with BBS_HOST_TNC. None of them touches the harness board.
     "ham":       ["ham_"],
+    # The network stack (1.3.0): every way a call ends early gives its socket
+    # back, and SYS's own count of them. Runs on SSH profiles too.
+    "net":       ["sockets_"],
 }
 
 
@@ -23638,7 +23918,7 @@ ORDER_NAMES = [
     "test_user_admin", "test_guest",
     "test_privacy", "test_plugins", "test_about", "test_announce", "test_announce_closed",
     "test_announce_join_prompt", "test_announce_join_in_flight", "test_announce_join_refused",
-    "test_announce_reliable",
+    "test_announce_reliable", "test_sockets_failure_paths",
     "test_announce_badges", "test_announce_directory",
     "test_chat", "test_room_commands", "test_room_new_commands", "test_room_private", "test_room_quit_logoff",
     "test_room_time_staff_only", "test_time_warn_in_plugins", "test_bell", "test_codes_in_messages", "test_fx_codes", "test_room_narrow_effects",

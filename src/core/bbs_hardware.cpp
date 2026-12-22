@@ -334,6 +334,11 @@ bool Bbs::hwRow(Session& s, uint8_t k, bool inSys) {
     // Staff: the live figures. Counters, all of them.
     if (!staff) return false;
     if (ci.psramHeap && here()) { statNum(s, "PSRAM free", ci.psramFree, "bytes"); return true; }
+    // Its lowest since boot (1.3.0). On an S3 with PSRAM, lwIP's connections
+    // and packets and the Wi-Fi driver's buffers are allocated here, not in
+    // the internal heap SYS shows under "memory", so this is the figure that
+    // moves if the network stack ever holds on to something.
+    if (ci.psramHeap && here()) { statNum(s, "PSRAM low", ci.psramLow, "since boot"); return true; }
     if (!inSys) {                                   // SYS has these under "memory"
         if (here()) {
             if (ci.heapFree) statNum(s, "Heap free", ci.heapFree, "bytes, internal");

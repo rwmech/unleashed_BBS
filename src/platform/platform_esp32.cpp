@@ -419,6 +419,7 @@ void chipInfo(ChipInfo& o) {
 #endif
     o.psramHeap = static_cast<uint32_t>(heap_caps_get_total_size(MALLOC_CAP_SPIRAM));
     o.psramFree = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    o.psramLow  = static_cast<uint32_t>(heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
     o.heapFree  = static_cast<uint32_t>(heap_caps_get_free_size(BBS_HEAP_CAPS));
     o.heapLow   = static_cast<uint32_t>(heap_caps_get_minimum_free_size(BBS_HEAP_CAPS));
 }

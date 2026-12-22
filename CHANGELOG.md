@@ -210,6 +210,68 @@ Lane C of 1.3.0: security and small fixes. Host-tested, not on hardware.
 - **An information page's CONFIG form says `INFO 3 EDIT writes the text`.**
 - The panel's card glyph no longer reddens at a flash error on a cardless
   board up 24.86 days (a signed compare of two stamps).
+## 1.3.0-net, unreleased
+
+**The board can now say what the network stack is holding**, which is what
+HQ could not say when it slowed to half-second keystrokes after days of
+uptime and came back at a reboot. Host-tested, not on hardware.
+
+- **SYS gains three rows under traffic**, read from lwIP's own lists on
+  lwIP's own thread every 2 s (`plat::netSample`, posted with
+  `tcpip_try_callback`, so the loop never waits for the stack):
+  - `Sockets`: open of the 16 lwIP has, the peak, and in yellow any the board
+    cannot account for. The board counts what it holds itself (listeners,
+    callers, SSH links, the backup window, port mapping's exchange,
+    announce's post) at the moment the walk is posted, and a socket counts as
+    nobody's only when it is unaccounted for in every reading of a whole half
+    minute, so a connection being accepted between two readings never reads
+    as a leak.
+  - `TCP`: connections up, and at 80 columns opening, closing, time-wait, the
+    peak and any retransmitting.
+  - `Rx held`: received packets lwIP keeps (out of order, refused, or waiting
+    in a socket nobody has read), yellow at half the Wi-Fi driver's receive
+    buffers and red at three quarters, because each one pins a driver buffer
+    and past that the radio drops everything, a ping included.
+  - Each note has a long form and a short one, the long one only where the
+    whole row fits. Before the first reading the rows say `not read yet`; a
+    walk lwIP's thread has not answered for 10 s turns `Sockets` yellow with
+    the age of its figures.
+- **The console says when they move**: `net: N sockets open that nothing on
+  the board holds` when that count changes, `net: most yet ...` with every
+  figure at most once a minute on a new peak, and once if lwIP's thread stops
+  answering. A serial capture over hours is the trail HQ never left.
+- **HARDWARE's `PSRAM low`** (staff, PSRAM boards): the least PSRAM has been
+  free since boot.
+- **The memory row says `internal`**, because that is what it has always
+  measured, and it is why HQ's heap read the same at six hours as at
+  twenty minutes: IDF's lwIP allocates every pbuf and PCB with malloc
+  (`MEM_LIBC_MALLOC`, `MEMP_MEM_MALLOC`, lwipopts.h:98 and :105), and with
+  `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` on the S3 it prefers PSRAM
+  (lwipopts.h:1641). The "static pools" reading of the HQ lag was wrong:
+  there are no fixed pools in this build, and anything building up in the
+  stack was in memory SYS never showed.
+- **No socket leak was found in the board's own code.** Every accept,
+  refusal and close was audited (the listener's BUSY, banned, shut-down and
+  too-many-from-one-address paths, detection timeouts, SSH's refusals and
+  abandoned handshakes, announce, port mapping, the backup window), and the
+  new host test hammers them and finds the socket count back at the listener
+  after each.
+- Host: `test_sockets_failure_paths` (group `net`), on `PORT + 3970` and
+  `+ 3971`. A few hundred connect-and-drops, resets, half-closes, vanished
+  callers, a full board and its overflow, a banned address and, on SSH
+  profiles, refused and abandoned SSH, each leg asserting the process's
+  sockets are back to one; then SYS's count against /proc, and a copy with
+  `BBS_HOST_LEAK_SOCKET=1` (a socket opened and never closed) that must be
+  said on the console and shown in yellow. On the host the count is the
+  process's sockets from /proc and the TCP rows read `board only`.
+
+- Sizes off the ELF against 1.2.2: WROOM static DRAM 166,232 (**14,504 free**, +136),
+  ESP32-CAM 178,640 (**2,096 free**, +128), images 1,301,856 and 1,435,280
+  (+10,128 and +10,224). About 110 bytes of the DRAM and 2.4 KB of the image
+  are this change; the rest is espressif/mdns 1.16.1 against 1.2.2's 1.13.1,
+  because `dependencies.lock` is gitignored and `^1.4.0` floats: every fresh
+  checkout, the release Action's included, builds whatever mDNS is newest
+  that day.
 
 ## 1.2.2, 2026-10-07
 
