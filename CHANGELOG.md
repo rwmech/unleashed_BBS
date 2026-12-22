@@ -24,6 +24,28 @@ Every released build of µnleashed BBS, newest first. Versions are `MAJOR.MINOR.
 
 A build is only marked **on hardware** once it has run on a real ESP32-WROOM-32E with a caller connected. Everything else is host-tested through `tools/testclient.py`.
 
+## 1.3.0-ham, unreleased
+
+Packet radio, lane B of 1.3.0: the board runs AX.25 itself over an RS-232
+TNC in KISS mode, so no computer sits between the radio and the BBS.
+
+- **KISS framing** (`src/core/kiss.*`): frames in and out, every escape, a
+  streaming decoder that holds at most one frame and drops a frame too long
+  or badly escaped whole rather than cutting it. The ways into KISS as data:
+  Kantronics (`INTFACE KISS`, `RESET`), TNC-2 class (`KISS ON`, `RESTART`),
+  already in KISS, or the sysop's own lines; leaving is `C0 FF C0`. TXDELAY,
+  persistence, slot time, TX tail and duplex go as KISS frames once in.
+- **AX.25 2.0 connected mode** (`src/core/ax25.*`): SABM, UA, DISC, DM, I,
+  RR, RNR, REJ and FRMR, modulo 8, window 1 to 7, paclen 1 to 256, T1 with
+  backoff, T3, N2. Several connections at once over one TNC, keyed by the
+  remote callsign. A frame's length is fixed when first cut, so a resend is
+  the same bytes under the same N(S). A frame whose N(R) is outside
+  V(A)..V(S) is dropped rather than resetting the link (a duplicate carries
+  one), and a station that only ever answers that way is given up after N2.
+- `host/test_ax25.cpp`: 64 checks, addresses against bytes worked by hand,
+  and two engines over a channel that loses, duplicates and reorders, with
+  the clock wrapping, plus a sweep of fifty mixed channels.
+
 ## 1.2.2, 2026-10-07
 
 **A patch release: six things, and two of them are security fixes.** Every
