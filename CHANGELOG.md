@@ -45,6 +45,15 @@ TNC in KISS mode, so no computer sits between the radio and the BBS.
 - `host/test_ax25.cpp`: 64 checks, addresses against bytes worked by hand,
   and two engines over a channel that loses, duplicates and reorders, with
   the clock wrapping, plus a sweep of fifty mixed channels.
+- `tools/fake_tnc.py`: a stand-in TNC written from the AX.25 2.0 spec and
+  sharing no code with the board. KISS over TCP (the Direwolf port 8001
+  convention), a remote station that connects and sends, loss and
+  duplication on command, and a TNC-2 or Kantronics command prompt to be
+  talked into KISS. It enforces the spec on the board's frames: command and
+  response bits, N(R) only for frames sent, N(S) inside the window, F only
+  in answer to P, a poll answered within 15 s, PID F0, info within paclen,
+  and silence after the UA to its DISC. `--self-test` checks the checker.
+
 ## 1.3.0-line, unreleased
 
 Lane A of 1.3.0: a caller line fed by a byte stream instead of a socket, and
