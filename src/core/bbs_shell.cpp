@@ -3579,11 +3579,19 @@ void Bbs::cmdBye(Session& s, const char* arg, uint32_t now) {
 // account's login question (onSysopPassword) cannot drift from them.
 Access Bbs::staffPassword(Session& s, const char* pw, uint32_t now, bool* banned, bool count) {
     if (banned) *banned = false;
+    // A line that may not carry staff (line.h F_NOSTAFF, a radio link):
+    // nothing is compared and nothing counted, so the answer is the same for
+    // a right password as for a wrong one, and the air learns neither.
+    if (s.line && (s.line->flags & cline::F_NOSTAFF)) {
+        plat::log("bbs: node %s staff password over %s refused (no staff on this line)",
+                  nodeName(s).t, cline::kindName(s.line->kind));
+        return Access::None;
+    }
     Access lv = syscfg::passwordLevel(pw);
     // The published default is honoured from the board's own network only.
     // From anywhere else it is a wrong password, ban count and all, because
     // anybody can read it on the install page.
-    if (lv == Access::Sysop && syscfg::get().sysopDefault && !localAddr(s.ip)) {
+    if (lv == Access::Sysop && syscfg::get().sysopDefault && !localCaller(s)) {
         uint32_t a = 0;
         const bool cg = ipFromText(s.ip, a) && cgnatAddr(a);
         plat::log("bbs: node %s default sysop password refused from %s (not local%s)",

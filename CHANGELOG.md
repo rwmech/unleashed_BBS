@@ -24,6 +24,37 @@ Every released build of µnleashed BBS, newest first. Versions are `MAJOR.MINOR.
 
 A build is only marked **on hardware** once it has run on a real ESP32-WROOM-32E with a caller connected. Everything else is host-tested through `tools/testclient.py`.
 
+## 1.3.0-line, unreleased
+
+Lane A of 1.3.0: a caller line fed by a byte stream instead of a socket, and
+the serial caller line on it. Host-tested only; nothing here has run on a
+board yet.
+
+### For developers (1.3.0-line.1)
+
+- **Stream caller lines** (`src/core/line.h`, `src/core/bbs_line.cpp`). A
+  producer on the BBS loop (the serial caller line now, the ham radio's AX.25
+  next) opens a caller session on a free node with `Bbs::lineOpen`, hands it
+  input with `linePush` or a `read` callback, takes its output through a
+  `write` callback that may take less than it is offered (backpressure), and
+  ends it with `lineClose` or the deferred `Line::drop`. The board ending the
+  call is reported through `ended`. A stream line is one of the ten caller
+  nodes: no extra session, no socket, four bytes a `Session` (`Session::line`).
+  `Bbs::lineReserve` keeps a node off telnet and SSH while a line has it.
+  SSH's own link (`Session::link`) is untouched.
+- **More than one UART** (`plat::serial*`). Every serial call takes a port;
+  the serial plugin keeps UART2 (`BBS_SERIAL_PORT`), so the ham radio's TNC
+  can have another. `serialWrite` no longer waits for a whole write to be
+  queued: it fills the UART's FIFO and returns what it took, so a slow line
+  can never hold the loop. `serialCtlIn/Read/Out/End` read a carrier pin or
+  drive a DTR pin. The host maps a port to a device or pty with
+  `BBS_SERIAL_DEV<port>`, and a control pin to a file under
+  `BBS_HOST_GPIO_DIR`.
+- A caller on a stream line is "local" (`F_LOCAL`) by the line's own say,
+  not by an address; a line marked `F_NOSTAFF` never elevates, whatever is
+  typed, and nothing is counted. Stream sessions hold no socket, so the busy
+  line's socket budget (`busyFits`) no longer counts them.
+
 ## 1.2.2, 2026-10-07
 
 **A patch release: six things, and two of them are security fixes.** Every

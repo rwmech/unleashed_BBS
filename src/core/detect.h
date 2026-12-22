@@ -72,6 +72,12 @@ public:
     Charset  charset() const { return cs_; }
     uint8_t  cols()    const { return cols_; }
     uint8_t  rows()    const { return rows_; }
+    // preset: no probe at all, the terminal already known (1.3.0): a stream
+    // line that cannot answer one, such as a radio link, where an escape
+    // sequence on the air is noise for everybody on the channel.
+    void preset(TermType t, Charset cs, uint8_t cols, uint8_t rows) {
+        type_ = t; cs_ = cs; cols_ = cols; rows_ = rows; st_ = St::Done;
+    }
 
 #if BBS_HAS_SSH
     // settling: nothing has been sent yet, so a client that turns out to be

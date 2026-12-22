@@ -209,7 +209,8 @@ bool Bbs::busyFits() const {
     constexpr uint8_t kSockets = 16;
 #endif
     uint8_t held = static_cast<uint8_t>((lfd_ >= 0) + (sshLfd_ >= 0) + sshd::lingering());
-    for (const Session* o : all_) if (o->st != SState::Free) ++held;
+    // A stream line's session (1.3.0) holds no socket at all.
+    for (const Session* o : all_) if (o->st != SState::Free && !o->line) ++held;
     return held + 1u + BBS_SOCK_RESERVE <= kSockets;
 }
 
@@ -272,7 +273,7 @@ void Bbs::acceptSsh(uint32_t now) {
         Session* slot = nullptr;
         Role role = Role::Caller;
         if (!backup_.restoring()) {
-            for (auto& s : nodes_) if (s.st == SState::Free) { slot = &s; break; }
+            slot = freeNode(false);          // past the nodes stream lines keep (1.3.0)
         }
         const bool budget = !slot && busy_.st == SState::Free && !busyFits();
         if (!slot && busy_.st == SState::Free && !budget) { slot = &busy_; role = Role::Busy; }

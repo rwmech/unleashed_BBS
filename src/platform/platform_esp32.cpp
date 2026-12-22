@@ -809,14 +809,19 @@ bool sdList(const char* rel, SdListFn fn, void* ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// Device serial port on UART2 (UART0 stays the console and flashing port).
-// The ESP32 routes UART signals through the GPIO matrix, so any free pin
-// works, not just the default 16 and 17.
+// Device serial ports (1.3.0: any UART the console is not on; 2 for the
+// serial plugin as shipped, as before). The ESP32 routes UART signals
+// through the GPIO matrix, so any free pin works, not just a port's default.
+//
+// Installed with no TX ring buffer, and written with uart_tx_chars, which
+// fills the hardware FIFO and returns: uart_write_bytes waits until the
+// whole write is queued, and at 9600 baud a screen of output is most of a
+// second of the BBS loop. 128 bytes a pass at the loop's 10 ms is past
+// 115200 baud, so the FIFO is no bottleneck for a terminal or a TNC.
 // ---------------------------------------------------------------------------
 namespace {
-constexpr uart_port_t kDevUart = UART_NUM_2;
-bool     g_serialOpen = false;
-uint32_t g_framing    = 0;
+bool     g_serialOpen[kSerialPorts] = {};
+uint32_t g_framing[kSerialPorts]    = {};
 
 uart_word_length_t wordLen(uint8_t bits) {
     switch (bits) {
@@ -834,60 +839,104 @@ uart_parity_t parityOf(char p) {
 }
 }   // namespace
 
-bool serialOpen(int rxPin, int txPin, uint32_t baud, uint8_t bits, char parity, uint8_t stop) {
-    if (g_serialOpen) serialClose();
+bool serialUsable(uint8_t port) {
+    if (port >= kSerialPorts || port >= SOC_UART_NUM) return false;
+#if defined(CONFIG_ESP_CONSOLE_UART) && defined(CONFIG_ESP_CONSOLE_UART_NUM)
+    if (port == CONFIG_ESP_CONSOLE_UART_NUM) return false;     // the console's
+#endif
+    return true;
+}
+
+bool serialOpen(uint8_t port, int rxPin, int txPin, uint32_t baud, uint8_t bits, char parity,
+                uint8_t stop, int rtsPin, int ctsPin) {
+    if (!serialUsable(port) || g_serialOpen[port]) return false;
+    const uart_port_t u = static_cast<uart_port_t>(port);
+    const bool flow = rtsPin >= 0 && ctsPin >= 0;
     uart_config_t cfg = {};
     cfg.baud_rate = static_cast<int>(baud);
     cfg.data_bits = wordLen(bits);
     cfg.parity    = parityOf(parity);
     cfg.stop_bits = stop == 2 ? UART_STOP_BITS_2 : UART_STOP_BITS_1;
-    cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
+    cfg.flow_ctrl = flow ? UART_HW_FLOWCTRL_CTS_RTS : UART_HW_FLOWCTRL_DISABLE;
+    cfg.rx_flow_ctrl_thresh = 100;
     cfg.source_clk = UART_SCLK_DEFAULT;
-    if (uart_driver_install(kDevUart, 2048, 512, 0, nullptr, 0) != ESP_OK) return false;
-    if (uart_param_config(kDevUart, &cfg) != ESP_OK ||
-        uart_set_pin(kDevUart, txPin, rxPin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) {
-        uart_driver_delete(kDevUart);
+    if (uart_driver_install(u, 2048, 0, 0, nullptr, 0) != ESP_OK) return false;
+    if (uart_param_config(u, &cfg) != ESP_OK ||
+        uart_set_pin(u, txPin, rxPin, flow ? rtsPin : UART_PIN_NO_CHANGE,
+                     flow ? ctsPin : UART_PIN_NO_CHANGE) != ESP_OK) {
+        uart_driver_delete(u);
         return false;
     }
-    g_serialOpen = true;
-    g_framing    = 0;
+    g_serialOpen[port] = true;
+    g_framing[port]    = 0;
     return true;
 }
 
-void serialClose() {
-    if (!g_serialOpen) return;
-    uart_driver_delete(kDevUart);
-    g_serialOpen = false;
+void serialClose(uint8_t port) {
+    if (port >= kSerialPorts || !g_serialOpen[port]) return;
+    uart_driver_delete(static_cast<uart_port_t>(port));
+    g_serialOpen[port] = false;
 }
 
-bool serialIsOpen() { return g_serialOpen; }
+bool serialIsOpen(uint8_t port) { return port < kSerialPorts && g_serialOpen[port]; }
 
-bool serialSetLine(uint32_t baud, uint8_t bits, char parity, uint8_t stop) {
-    if (!g_serialOpen) return false;
-    bool ok = uart_set_baudrate(kDevUart, baud) == ESP_OK;
-    ok = uart_set_word_length(kDevUart, wordLen(bits)) == ESP_OK && ok;
-    ok = uart_set_parity(kDevUart, parityOf(parity)) == ESP_OK && ok;
-    ok = uart_set_stop_bits(kDevUart, stop == 2 ? UART_STOP_BITS_2 : UART_STOP_BITS_1) == ESP_OK && ok;
-    g_framing = 0;
+bool serialSetLine(uint8_t port, uint32_t baud, uint8_t bits, char parity, uint8_t stop) {
+    if (!serialIsOpen(port)) return false;
+    const uart_port_t u = static_cast<uart_port_t>(port);
+    bool ok = uart_set_baudrate(u, baud) == ESP_OK;
+    ok = uart_set_word_length(u, wordLen(bits)) == ESP_OK && ok;
+    ok = uart_set_parity(u, parityOf(parity)) == ESP_OK && ok;
+    ok = uart_set_stop_bits(u, stop == 2 ? UART_STOP_BITS_2 : UART_STOP_BITS_1) == ESP_OK && ok;
+    g_framing[port] = 0;
     return ok;
 }
 
-size_t serialRead(uint8_t* buf, size_t cap) {
-    if (!g_serialOpen) return 0;
+size_t serialRead(uint8_t port, uint8_t* buf, size_t cap) {
+    if (!serialIsOpen(port)) return 0;
+    const uart_port_t u = static_cast<uart_port_t>(port);
     size_t waiting = 0;
-    if (uart_get_buffered_data_len(kDevUart, &waiting) != ESP_OK || !waiting) return 0;
+    if (uart_get_buffered_data_len(u, &waiting) != ESP_OK || !waiting) return 0;
     if (waiting > cap) waiting = cap;
-    int n = uart_read_bytes(kDevUart, buf, waiting, 0);
+    int n = uart_read_bytes(u, buf, waiting, 0);
     return n > 0 ? static_cast<size_t>(n) : 0;
 }
 
-size_t serialWrite(const uint8_t* data, size_t n) {
-    if (!g_serialOpen) return 0;
-    int w = uart_write_bytes(kDevUart, reinterpret_cast<const char*>(data), n);
+size_t serialWrite(uint8_t port, const uint8_t* data, size_t n) {
+    if (!serialIsOpen(port) || !n) return 0;
+    int w = uart_tx_chars(static_cast<uart_port_t>(port), reinterpret_cast<const char*>(data),
+                          static_cast<uint32_t>(n));
     return w > 0 ? static_cast<size_t>(w) : 0;
 }
 
-uint32_t serialFramingErrors() { return g_framing; }
+uint32_t serialFramingErrors(uint8_t port) { return port < kSerialPorts ? g_framing[port] : 0; }
+
+void serialCtlIn(int pin) {
+    if (pin < 0 || !GPIO_IS_VALID_GPIO(pin)) return;
+    gpio_config_t c = {};
+    c.pin_bit_mask = 1ULL << pin;
+    c.mode         = GPIO_MODE_INPUT;
+    c.pull_up_en   = GPIO_PULLUP_ENABLE;
+    gpio_config(&c);
+}
+
+bool serialCtlRead(int pin) {
+    if (pin < 0 || !GPIO_IS_VALID_GPIO(pin)) return true;
+    return gpio_get_level(static_cast<gpio_num_t>(pin)) != 0;
+}
+
+void serialCtlOut(int pin, bool high) {
+    if (pin < 0 || !GPIO_IS_VALID_OUTPUT_GPIO(pin)) return;
+    gpio_config_t c = {};
+    c.pin_bit_mask = 1ULL << pin;
+    c.mode         = GPIO_MODE_OUTPUT;
+    gpio_config(&c);
+    gpio_set_level(static_cast<gpio_num_t>(pin), high ? 1 : 0);
+}
+
+void serialCtlEnd(int pin) {
+    if (pin < 0 || !GPIO_IS_VALID_GPIO(pin)) return;
+    gpio_reset_pin(static_cast<gpio_num_t>(pin));
+}
 
 int8_t wifiRssi() {
     wifi_ap_record_t ap;

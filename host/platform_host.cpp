@@ -49,6 +49,7 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <termios.h>
 #include <unistd.h>
 #include <zlib.h>
 #include <pthread.h>
@@ -452,71 +453,121 @@ SdInfo sdInfo() {
 }
 
 // ---------------------------------------------------------------------------
-// Device serial port on the host. BBS_SERIAL_DEV points at a real port or
-// a pty for live testing; without it the port is a loopback, so what the
+// Device serial ports on the host (1.3.0: one a UART). BBS_SERIAL_DEV<port>
+// points a port at a real device or a pty for live testing, BBS_SERIAL_DEV
+// at port 2 as before; without one the port is a loopback, so what the
 // operator types comes back as if a device echoed it. That is enough to
-// drive the bridge, its watchers and the tests.
+// drive the bridge, its watchers and the tests. Port 0 is the console's,
+// as on a classic ESP32.
 // ---------------------------------------------------------------------------
 namespace {
-bool     g_serOpen = false;
-int      g_serFd   = -1;
-uint8_t  g_loop[512];
-size_t   g_loopLen = 0;
+struct HostSer {
+    bool    open = false;
+    int     fd   = -1;
+    uint8_t loop[512];
+    size_t  loopLen = 0;
+};
+HostSer g_ser[kSerialPorts];
+
+const char* serDev(uint8_t port) {
+    char key[24];
+    snprintf(key, sizeof(key), "BBS_SERIAL_DEV%u", static_cast<unsigned>(port));
+    const char* d = getenv(key);
+    if ((!d || !*d) && port == 2) d = getenv("BBS_SERIAL_DEV");
+    return d && *d ? d : nullptr;
+}
 }   // namespace
 
-bool serialOpen(int rxPin, int txPin, uint32_t baud, uint8_t bits, char parity, uint8_t stop) {
+bool serialUsable(uint8_t port) { return port >= 1 && port < kSerialPorts; }
+
+bool serialOpen(uint8_t port, int rxPin, int txPin, uint32_t baud, uint8_t bits, char parity,
+                uint8_t stop, int rtsPin, int ctsPin) {
     (void)rxPin; (void)txPin; (void)baud; (void)bits; (void)parity; (void)stop;
-    if (g_serOpen) serialClose();
-    const char* dev = getenv("BBS_SERIAL_DEV");
-    if (dev && *dev) {
-        g_serFd = open(dev, O_RDWR | O_NOCTTY | O_NONBLOCK);
-        if (g_serFd < 0) return false;
+    (void)rtsPin; (void)ctsPin;
+    if (!serialUsable(port) || g_ser[port].open) return false;
+    HostSer& h = g_ser[port];
+    if (const char* dev = serDev(port)) {
+        h.fd = open(dev, O_RDWR | O_NOCTTY | O_NONBLOCK);
+        if (h.fd < 0) return false;
+        // A pty's line discipline would cook the stream (echo, CR to LF),
+        // which a UART never does: raw, as the wire is.
+        termios t;
+        if (isatty(h.fd) && tcgetattr(h.fd, &t) == 0) {
+            cfmakeraw(&t);
+            tcsetattr(h.fd, TCSANOW, &t);
+        }
     }
-    g_loopLen = 0;
-    g_serOpen = true;
+    h.loopLen = 0;
+    h.open    = true;
     return true;
 }
 
-void serialClose() {
-    if (g_serFd >= 0) { close(g_serFd); g_serFd = -1; }
-    g_serOpen = false;
-    g_loopLen = 0;
+void serialClose(uint8_t port) {
+    if (port >= kSerialPorts) return;
+    HostSer& h = g_ser[port];
+    if (h.fd >= 0) { close(h.fd); h.fd = -1; }
+    h.open    = false;
+    h.loopLen = 0;
 }
 
-bool serialIsOpen() { return g_serOpen; }
+bool serialIsOpen(uint8_t port) { return port < kSerialPorts && g_ser[port].open; }
 
-bool serialSetLine(uint32_t baud, uint8_t bits, char parity, uint8_t stop) {
+bool serialSetLine(uint8_t port, uint32_t baud, uint8_t bits, char parity, uint8_t stop) {
     (void)baud; (void)bits; (void)parity; (void)stop;
-    return g_serOpen;
+    return serialIsOpen(port);
 }
 
-size_t serialRead(uint8_t* buf, size_t cap) {
-    if (!g_serOpen) return 0;
-    if (g_serFd >= 0) {
-        ssize_t n = read(g_serFd, buf, cap);
+size_t serialRead(uint8_t port, uint8_t* buf, size_t cap) {
+    if (!serialIsOpen(port)) return 0;
+    HostSer& h = g_ser[port];
+    if (h.fd >= 0) {
+        ssize_t n = read(h.fd, buf, cap);
         return n > 0 ? static_cast<size_t>(n) : 0;
     }
-    size_t n = g_loopLen < cap ? g_loopLen : cap;
-    memcpy(buf, g_loop, n);
-    memmove(g_loop, g_loop + n, g_loopLen - n);
-    g_loopLen -= n;
+    size_t n = h.loopLen < cap ? h.loopLen : cap;
+    memcpy(buf, h.loop, n);
+    memmove(h.loop, h.loop + n, h.loopLen - n);
+    h.loopLen -= n;
     return n;
 }
 
-size_t serialWrite(const uint8_t* data, size_t n) {
-    if (!g_serOpen) return 0;
-    if (g_serFd >= 0) {
-        ssize_t w = write(g_serFd, data, n);
+size_t serialWrite(uint8_t port, const uint8_t* data, size_t n) {
+    if (!serialIsOpen(port)) return 0;
+    HostSer& h = g_ser[port];
+    // At most a UART FIFO's worth a call, as on the board, so the host meets
+    // the same short writes the caller line has to survive there.
+    if (n > 128) n = 128;
+    if (h.fd >= 0) {
+        ssize_t w = write(h.fd, data, n);
         return w > 0 ? static_cast<size_t>(w) : 0;
     }
-    size_t room = sizeof(g_loop) - g_loopLen;                // loopback: it comes back
+    size_t room = sizeof(h.loop) - h.loopLen;                // loopback: it comes back
     if (n > room) n = room;
-    memcpy(g_loop + g_loopLen, data, n);
-    g_loopLen += n;
+    memcpy(h.loop + h.loopLen, data, n);
+    h.loopLen += n;
     return n;
 }
 
-uint32_t serialFramingErrors() { return 0; }
+uint32_t serialFramingErrors(uint8_t port) { (void)port; return 0; }
+
+// The control lines: a file a pin, BBS_HOST_GPIO_DIR/<pin>, read each time.
+void serialCtlIn(int pin) { (void)pin; }
+bool serialCtlRead(int pin) {
+    const char* dir = getenv("BBS_HOST_GPIO_DIR");
+    if (pin < 0 || !dir || !*dir) return true;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/%d", dir, pin);
+    FILE* f = fopen(path, "rb");
+    if (!f) return true;                                      // the pull-up
+    int c = fgetc(f);
+    fclose(f);
+    return c == '1';
+}
+void serialCtlOut(int pin, bool high) {
+    if (pin < 0) return;
+    plat::log("serial-pin %d %s", pin, high ? "high" : "low");
+}
+void serialCtlEnd(int pin) { (void)pin; }
 
 // measure: the partitions' sizes are the board's (partitions.csv), so a
 // restore's room check does the same arithmetic here as there, with what the

@@ -1675,6 +1675,9 @@
 #define BBS_SERIAL_RX         16      // UART2's usual pins on a WROOM-32E
 #define BBS_SERIAL_TX         17
 #endif
+#ifndef BBS_SERIAL_PORT
+#define BBS_SERIAL_PORT       2       // the serial plugin's UART; the TNC takes another (1.3.0)
+#endif
 #ifndef BBS_HAS_LCD
 #define BBS_PANEL_BIG         0
 #define BBS_PANEL_SQUARE      0

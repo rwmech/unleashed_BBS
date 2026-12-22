@@ -805,7 +805,7 @@ void Bbs::screensDrop() {
              static_cast<unsigned>(g_in.done));
     g_in.ph = Install::Idle;
     for (Session* o : all_) {
-        if (o->id != g_in.who || o->call != g_in.call || o->st != SState::CardJob || o->fd < 0) continue;
+        if (o->id != g_in.who || o->call != g_in.call || o->st != SState::CardJob || !Bbs::live(*o)) continue;
         o->term.nl(o->tl);
         o->term.color(o->tl, Color::Yellow);
         o->term.text(o->tl, g_in.why);
@@ -883,7 +883,7 @@ void Bbs::serviceScreens(uint32_t now) {
     if (g_in.ph == Install::Idle) return;
     Session* s = nullptr;
     for (Session* o : all_)
-        if (o->id == g_in.who && o->call == g_in.call && o->st == SState::CardJob && o->fd >= 0 && o->loggedIn) s = o;
+        if (o->id == g_in.who && o->call == g_in.call && o->st == SState::CardJob && Bbs::live(*o) && o->loggedIn) s = o;
 
     // The spinner, only onto an empty line out, so a slow terminal spins
     // slower rather than queueing frames.

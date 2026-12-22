@@ -112,19 +112,36 @@ private:
 // ---------------------------------------------------------------------------
 // sessSend: Timeline send callback, mirrors to a snooping sysop
 // ---------------------------------------------------------------------------
+// mirrorTo: a copy of a caller's output to the sysop snooping it, best
+// effort, by whatever the sysop is connected through.
+void mirrorTo(Session* w, const uint8_t* d, size_t n) {
+    if (!w || !Bbs::live(*w) || w->st != SState::Snoop || !n) return;
+    if (w->line) { w->line->ops->write(*w->line, d, n); return; }   // a sysop on a stream line
+#if BBS_HAS_SSH
+    if (w->link) { sshd::write(w->link, d, n); return; }            // a sysop on SSH
+#endif
+    send(w->fd, d, n, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
 int sessSend(void* ctx, const uint8_t* d, size_t n) {
     Session* s = static_cast<Session*>(ctx);
+    // A stream line (1.3.0): to the producer, which takes what its window or
+    // buffer has room for. The rest waits for the next pass, as a full ring
+    // does for SSH.
+    if (s->line) {
+        size_t w = s->line->ops->write(*s->line, d, n);
+        if (w > n) w = n;
+        mirrorTo(s->snooper, d, w);
+        if (w < n) s->wantWrite = true;
+        return static_cast<int>(w);
+    }
 #if BBS_HAS_SSH
     // An SSH caller: into the link's ring, for the SSH task to encrypt and
     // send. A full ring takes what fits; the rest waits for the next pass.
     if (s->link) {
         int w = sshd::write(s->link, d, n);
         if (w < 0) return -1;
-        Session* snoop = s->snooper;
-        if (w > 0 && snoop && snoop->fd >= 0 && snoop->st == SState::Snoop) {
-            if (snoop->link) sshd::write(snoop->link, d, static_cast<size_t>(w));
-            else send(snoop->fd, d, static_cast<size_t>(w), MSG_DONTWAIT | MSG_NOSIGNAL);
-        }
+        if (w > 0) mirrorTo(s->snooper, d, static_cast<size_t>(w));
         if (static_cast<size_t>(w) < n) s->wantWrite = true;
         return w;
     }
@@ -134,14 +151,7 @@ int sessSend(void* ctx, const uint8_t* d, size_t n) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) { s->wantWrite = true; return 0; }
         return -1;
     }
-    Session* w = s->snooper;
-    if (r > 0 && w && w->fd >= 0 && w->st == SState::Snoop) {
-#if BBS_HAS_SSH
-        if (w->link) sshd::write(w->link, d, static_cast<size_t>(r));   // a sysop on SSH
-        else
-#endif
-        send(w->fd, d, static_cast<size_t>(r), MSG_DONTWAIT | MSG_NOSIGNAL);   // best effort
-    }
+    if (r > 0) mirrorTo(s->snooper, d, static_cast<size_t>(r));   // best effort
     if (static_cast<size_t>(r) < n) s->wantWrite = true;
     return static_cast<int>(r);
 }
@@ -410,7 +420,7 @@ bool Bbs::owns(const Session& s, uint8_t plugin) const {
 
 // sayTo: a line on a caller's screen, then put back whatever they were at
 void Bbs::sayTo(Session& s, Color c, const char* text) {
-    if (s.st == SState::Free || s.fd < 0) return;
+    if (s.st == SState::Free || !live(s)) return;
     Term& t = s.term;
     t.reset(s.tl);
     t.nl(s.tl);
@@ -531,7 +541,14 @@ void Bbs::tick() {
         for (Session* s : all_) {
             uint32_t s0 = plat::micros();
             bool worked = false;
-            if (s->fd >= 0 && s->rxLen)                    { processInput(*s, now); worked = true; }  // held from before
+            if (s->line && s->line->drop)                  { lineClose(*s->line, s->line->drop, now); worked = true; }
+            else if (live(*s) && s->rxLen)                 { processInput(*s, now); worked = true; }  // held from before
+            else if (s->line) {
+                // A stream line (1.3.0) has no descriptor to wait on: its
+                // producer is asked, on the same rule select() is given a
+                // socket by, whenever the session has room for input.
+                if (s->line->ops->read && s->tl.freeBytes() >= BBS_RX_ROOM) { lineRead(*s, now); worked = true; }
+            }
             else if (s->fd >= 0 && FD_ISSET(s->fd, &rfds)) { readSession(*s, now);  worked = true; }
             if (s->st != SState::Free)                     { serviceSession(*s, now); worked = true; }
             // After the session, not after the loop, so a new low names the
@@ -697,7 +714,7 @@ void Bbs::tick() {
 // serviceBackup: button, notes to the sysop, the Y/N approval prompt
 // ---------------------------------------------------------------------------
 void Bbs::serviceBackup(uint32_t now) {
-    bool sysopOn = sysop_.st != SState::Free && sysop_.loggedIn && sysop_.fd >= 0;
+    bool sysopOn = sysop_.st != SState::Free && sysop_.loggedIn && live(sysop_);
 
     // The BOOT-hold watch owns the same button for the first seconds after a
     // start (1.1.0). A hold that is resetting the board is not a request for
@@ -707,6 +724,10 @@ void Bbs::serviceBackup(uint32_t now) {
             char ip[16] = "0.0.0.0";
             sockaddr_in a;
             socklen_t al = sizeof(a);
+            // A sysop on a stream line has no socket to ask: the board's own
+            // address is the one a browser on the network reaches.
+            if (sysop_.line) snprintf(ip, sizeof(ip), "%s", plat::netInfo().ip);
+            else
 #if BBS_HAS_SSH
             if (sysop_.link) ipToText(sysop_.link->local, ip, sizeof(ip));   // the SSH task has the socket
             else
@@ -826,12 +847,7 @@ void Bbs::acceptAll(uint32_t now) {
         // were full, rather than a login to a board about to change under
         // them, accounts and all (1.1.0). The busy line still lets the
         // sysop in with BYE and the password.
-        Session* slot = nullptr;
-        if (!backup_.restoring()) {
-            for (auto& s : nodes_) {
-                if (s.st == SState::Free) { slot = &s; break; }
-            }
-        }
+        Session* slot = backup_.restoring() ? nullptr : freeNode(false);
         if (slot) {
             openSession(*slot, fd, ip, ipAddr, Role::Caller, now);
             continue;
@@ -963,6 +979,7 @@ void Bbs::openSession(Session& s, int fd, const char* ip, uint32_t ipAddr, Role 
     s.lurk          = false;
     s.histPos       = -1;
     s.snooper       = nullptr;
+    s.line          = nullptr;   // lineOpen sets it after, for a stream line (1.3.0)
 #if BBS_HAS_SSH
     s.link          = nullptr;   // a telnet caller until the settle says otherwise
     s.sniff         = 0;
@@ -1079,6 +1096,18 @@ void Bbs::closeSession(Session& s, const char* why, uint32_t now) {
         s.fd   = -1;
     }
 #endif
+    if (s.line) {
+        // A stream line (1.3.0): the producer is told, and hangs up its far
+        // end once it has sent what the write callback took. lineClose
+        // detaches the Line before it gets here, so a hang-up from the far
+        // end is never reported back to the end that hung up.
+        cline::Line* l = s.line;
+        s.line  = nullptr;
+        l->node = 0xFF;
+        l->call = 0;
+        l->drop = nullptr;
+        l->ops->ended(*l, why);
+    }
     if (s.fd >= 0) close(s.fd);
     s.fd = -1;
     s.scr.close();
@@ -1118,6 +1147,8 @@ void Bbs::moveSession(Session& from, Session& to, uint8_t newId, Role role) {
     to.role = role;
 
     from.fd       = -1;
+    from.line     = nullptr;         // a stream line goes with the caller too (1.3.0)
+    if (to.line) to.line->node = newId;
 #if BBS_HAS_SSH
     from.link     = nullptr;         // the link went with the caller
 #endif
@@ -1223,7 +1254,7 @@ void Bbs::processInput(Session& s, uint32_t now) {
 // flush: drain the Timeline to the socket
 // ---------------------------------------------------------------------------
 void Bbs::flush(Session& s, uint32_t now) {
-    if (s.fd < 0 || s.tl.empty()) return;
+    if (!live(s) || s.tl.empty()) return;
     s.wantWrite = false;
     int sent = s.tl.pump(now, sessSend, &s);
     if (sent < 0) closeSession(s, "write error", now);
@@ -1402,6 +1433,12 @@ void Bbs::onDetected(Session& s, uint32_t now) {
     s.term.setType(s.det.type(), s.det.charset(), s.det.cols(), s.det.rows());
 
     bool telnet = false;
+    if (s.line) {
+        // A stream line (1.3.0): no telnet, so nothing is negotiated and an
+        // 0xFF is a byte like any other (a file transfer crosses intact).
+        s.term.setIacEscape(false);
+        s.tn.setEnabled(false);
+    } else
 #if BBS_HAS_SSH
     if (s.link) {
         // SSH: no telnet at all, so no IAC is sent, read or doubled, and an
@@ -1422,13 +1459,13 @@ void Bbs::onDetected(Session& s, uint32_t now) {
         telnet = true;
     }
 #if BBS_HAS_SSH
-    if (!s.link) {
+    if (!s.link && !s.line) {
+#else
+    if (!s.line) {
 #endif
     s.term.setIacEscape(telnet);
     if (s.term.isAnsi() && s.tn.hasSize()) s.term.setGeometry(s.tn.cols(), s.tn.rows());
-#if BBS_HAS_SSH
     }
-#endif
 
     plat::log("bbs: node %s %s (telnet %s)", nodeName(s).t, s.term.name(), telnet ? "on" : "off");
     for (uint8_t i = 0; i < plugins::count(); ++i) {
@@ -1521,11 +1558,15 @@ namespace {
 struct Link { const char* name; bool secure; };
 // linkOf: how this session reached the board: SSH on the boards that have
 // it (1.1.2), telnet everywhere else.
+// A stream line says what it is (1.3.0): a serial cable or the air, neither
+// of them encrypted.
+Link linkOf(const Session& s) {
+    if (s.line) return Link{ cline::kindName(s.line->kind), false };
 #if BBS_HAS_SSH
-Link linkOf(const Session& s) { return s.link ? Link{ "SSH", true } : Link{ "Telnet", false }; }
-#else
-Link linkOf(const Session&) { return Link{ "Telnet", false }; }
+    if (s.link) return Link{ "SSH", true };
 #endif
+    return Link{ "Telnet", false };
+}
 } // namespace
 
 void Bbs::linkLine(Session& s) {
@@ -2384,7 +2425,7 @@ void Bbs::arriveNow(Session& s) {
 // to type BYE. Callers from anywhere else are never asked and never told.
 // ---------------------------------------------------------------------------
 bool Bbs::offerSetup(Session& s) {
-    if (!syscfg::get().sysopDefault || s.guest || s.role != Role::Caller || !localAddr(s.ip))
+    if (!syscfg::get().sysopDefault || s.guest || s.role != Role::Caller || !localCaller(s))
         return false;
     Term& t = s.term;
     Timeline& tl = s.tl;
@@ -2503,7 +2544,7 @@ bool Bbs::offerSysop(Session& s) {
     if (s.guest || s.role != Role::Caller || s.level >= Access::Sysop) return false;
     if (c.sysopDefault || !c.sysopPass[0]) return false;
     if (!s.edit.id || !bbsu::ieq(s.edit.handle, s.user)) return false;
-    if (sysop_.st != SState::Free && !localAddr(s.ip)) return false;
+    if (sysop_.st != SState::Free && !localCaller(s)) return false;
     if (!isSysopAccount(s.edit)) return false;       // the record in hand (1.1.2)
     askSysop(s);
     return true;
@@ -2590,7 +2631,7 @@ void Bbs::onSysopPassword(Session& s, uint32_t now) {
     if (lv == Access::Sysop) {
         // Taken while the question was up, and this caller is outside: BYE
         // would log them off here, which is no answer to a right password.
-        if (sysop_.st != SState::Free && !localAddr(s.ip)) {
+        if (sysop_.st != SState::Free && !localCaller(s)) {
             sayLine(t, tl, Color::Yellow, "The sysop node is in use.");
             t.nl(tl);
             arrive(s);

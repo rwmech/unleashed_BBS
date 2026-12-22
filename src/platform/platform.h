@@ -425,22 +425,46 @@ void hostRounds(uint32_t rounds);
 #endif
 
 // ---------------------------------------------------------------------------
-// Device serial port (the serial bridge plugin). This is the second UART,
-// never the console: flashing and the monitor keep working while a caller
-// is driving the device. On the host build it is a loopback (or a real
-// device when BBS_SERIAL_DEV names one), so the bridge can be tested off
+// Device serial ports (1.3.0: more than one). port is the UART's number, 0
+// to kSerialPorts - 1. The serial plugin (the bridge or the caller line)
+// takes BBS_SERIAL_PORT, 2 as shipped; the ham radio's TNC another. Never
+// the console's UART: flashing and the monitor keep working while a caller
+// is on the line. On the host each port is a loopback, or a real device or
+// pty when BBS_SERIAL_DEV<port> names one (BBS_SERIAL_DEV, as before 1.3.0,
+// for port 2), so the bridge, the caller line and a TNC can be tested off
 // the board.
 //
-// serialOpen returns false when the pins are unusable or the port is busy.
+// serialUsable: the chip has the port and the console is not on it.
+// serialOpen: false when the port is unusable, already open (its owner
+//   closes it first) or the pins are refused. rts and cts, both or neither,
+//   turn on hardware flow control.
 // serialRead never blocks and returns the bytes it had.
+// serialWrite never blocks either (1.3.0): it hands the UART what its FIFO
+//   has room for, and returns how much that was. A caller line at 9600 baud
+//   takes about a byte a millisecond, and the old wait for a whole write to
+//   be queued could hold the loop for most of a second.
 // ---------------------------------------------------------------------------
-bool   serialOpen(int rxPin, int txPin, uint32_t baud, uint8_t bits, char parity, uint8_t stop);
-void   serialClose();
-bool   serialIsOpen();
-bool   serialSetLine(uint32_t baud, uint8_t bits, char parity, uint8_t stop);
-size_t serialRead(uint8_t* buf, size_t cap);
-size_t serialWrite(const uint8_t* data, size_t n);
-uint32_t serialFramingErrors();      // wrong speed shows up here (autoprobe)
+constexpr uint8_t kSerialPorts = 3;
+bool   serialUsable(uint8_t port);
+bool   serialOpen(uint8_t port, int rxPin, int txPin, uint32_t baud, uint8_t bits, char parity,
+                  uint8_t stop, int rtsPin = -1, int ctsPin = -1);
+void   serialClose(uint8_t port);
+bool   serialIsOpen(uint8_t port);
+bool   serialSetLine(uint8_t port, uint32_t baud, uint8_t bits, char parity, uint8_t stop);
+size_t serialRead(uint8_t port, uint8_t* buf, size_t cap);
+size_t serialWrite(uint8_t port, const uint8_t* data, size_t n);
+uint32_t serialFramingErrors(uint8_t port);   // wrong speed shows up here (autoprobe)
+
+// A modem control line on a plain GPIO (1.3.0), for the serial caller line:
+// the carrier detect a modem raises, or a terminal's DTR through a null
+// modem, read as an input with a pull-up; or the board's own DTR, driven so
+// a modem hangs up when the board does. serialCtlEnd lets the pin go. On the
+// host an input reads the file BBS_HOST_GPIO_DIR/<pin> ('1' high, anything
+// else low; no file reads high, the pull-up), so a test can drop a carrier.
+void   serialCtlIn(int pin);
+bool   serialCtlRead(int pin);
+void   serialCtlOut(int pin, bool high);
+void   serialCtlEnd(int pin);
 
 // ---------------------------------------------------------------------------
 // log: printf-style line to the console (UART on ESP32, stdout on host)

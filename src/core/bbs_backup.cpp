@@ -688,7 +688,7 @@ void Bbs::holdGo(Session& s, bool forced) {
 void Bbs::serviceHold(uint32_t now) {
     if (!backup_.holding()) return;
     Session& s = sysop_;
-    bool sysopOn = s.st != SState::Free && s.loggedIn && s.fd >= 0;
+    bool sysopOn = s.st != SState::Free && s.loggedIn && live(s);
     if (!sysopOn) {
         backup_.holdGiveUp("the sysop left");
         holdUntil_ = 0;
@@ -857,7 +857,7 @@ void Bbs::serviceCard(uint32_t now) {
         return;
     }
     Session& s = sysop_;
-    bool sysopOn  = s.st == SState::CardJob && s.loggedIn && s.fd >= 0;
+    bool sysopOn  = s.st == SState::CardJob && s.loggedIn && live(s);
     bool watching = !cardNightly_ && sysopOn;
 
     // The sysop who asked has gone: a half-made backup and a half-checked
