@@ -132,7 +132,9 @@ public:
     // paging for .asc files: pause after rows lines (0 = off)
     void setPaging(uint8_t rows) { pageRows_ = rows; }
     bool paused() const { return paused_; }
-    void resume()       { paused_ = false; pageBreak_ = false; lines_ = 0; }
+    // resume also forgets the colour on the terminal: the board has printed
+    // its own [More] or "press a key" in between, in its own colours.
+    void resume()       { paused_ = false; pageBreak_ = false; lines_ = 0; lastRole_ = 0xFF; }
 
     // pageBreak: the screen asked to stop here with a form feed (0x0C),
     // rather than simply having filled the screen. The difference matters:
@@ -182,4 +184,12 @@ private:
     // never says @BAUD:0@ still ends at full speed.
     uint8_t typeMs_   = 0;
     bool    pace_     = true;     // false after fullSpeed(), until the next open()
+    // The role token last sent (1.3.0, @BODY@, @KEY@ and the rest), so the
+    // same role twice in a row sends nothing: the style sheet put @BODY@ at
+    // every row start for bleed protection, and with the terminal's state
+    // known it is free. 0xFF is "not known": at open, after resume (a page
+    // break), and after any colour byte the file wrote for itself (an ESC in
+    // an .ans, a colour code in a .seq), so a literal colour and a role
+    // never fight. In the tail padding after pace_: a Session does not grow.
+    uint8_t lastRole_ = 0xFF;
 };

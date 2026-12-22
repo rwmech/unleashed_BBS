@@ -98,6 +98,7 @@
 #include "../core/clock.h"
 #include "../core/users.h"
 #include "../core/plugin.h"
+#include "../core/cfgwidth.h"
 #include "../platform/platform.h"
 
 #include <cerrno>
@@ -105,6 +106,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>          // strcasecmp, a colour line's "theme"
 
 using namespace bbsu;
 
@@ -212,32 +214,51 @@ using ChatLine = char[kRoomLine + 1];
 char     g_room[20] = "Main";
 
 // Room colours. Bright enough to tell the parts of a line apart at a
-// glance, quiet enough to read for an hour. All seven are config keys.
-constexpr Color kDefNode = Color::Cyan;
+// glance, quiet enough to read for an hour. All eleven are config keys.
+//
+// Since 1.3.0 each follows the board's theme unless the sysop picked a
+// colour (spec section 8): the default is a role, and a pick is a literal
+// colour (term.h literal()) drawn as named in every theme. A line in the
+// file that names today's old default is read as "theme": boards whose
+// system.cfg came from the example carry eight of them, and without this
+// none of those rooms would ever follow a theme. A sysop who chose the
+// default on purpose loses it to the theme; the file cannot tell, and the
+// CHANGELOG says so. The old defaults are kept beside the new ones for that.
+constexpr Color kDefNode = Color::Action;     // was cyan: one colour for a node, everywhere
+constexpr Color kOldNode = Color::Cyan;
 Color    g_cNode   = kDefNode;          // #2
-constexpr Color kDefPunct = Color::DarkGrey;
+constexpr Color kDefPunct = Color::Dim;
+constexpr Color kOldPunct = Color::DarkGrey;
 Color    g_cPunct  = kDefPunct;      // : and the rank bracket
-constexpr Color kDefHandle = Color::LightGreen;
+constexpr Color kDefHandle = Color::Handle;   // was ltgreen: a handle is amber everywhere
+constexpr Color kOldHandle = Color::LightGreen;
 Color    g_cHandle = kDefHandle;    // Daytona
-constexpr Color kDefText = Color::White;
+constexpr Color kDefText = Color::Value;
+constexpr Color kOldText = Color::White;
 Color    g_cText   = kDefText;         // what they said
-constexpr Color kDefOld = Color::DarkGrey;
+constexpr Color kDefOld = Color::Dim;
+constexpr Color kOldOld = Color::DarkGrey;
 Color    g_cOld    = kDefOld;      // history, on the way in
-constexpr Color kDefNotice = Color::Yellow;
+constexpr Color kDefNotice = Color::Busy;
+constexpr Color kOldNotice = Color::Yellow;
 Color    g_cNotice = kDefNotice;        // *** joined, left, kicked
-constexpr Color kDefRoom = Color::Cyan;
+constexpr Color kDefRoom = Color::Head;
+constexpr Color kOldRoom = Color::Cyan;
 Color    g_cRoom   = kDefRoom;          // banner, /s and the like
-constexpr Color kDefPriv = Color::Purple;
+constexpr Color kDefPriv = Color::Ident;
+constexpr Color kOldPriv = Color::Purple;
 Color    g_cPriv   = kDefPriv;        // a line meant for one caller
 // The P in front of a private line. Bright and separate from g_cPriv on
 // purpose: the marker has to catch the eye in a scrolling room even when
 // the line itself is in a quiet colour, and the two jobs are not the same.
-constexpr Color kDefPmark = Color::LightRed;
+constexpr Color kDefPmark = Color::Risk;
+constexpr Color kOldPmark = Color::LightRed;
 Color    g_cPmark  = kDefPmark;
 // An action line, whole. Rob wants one colour across the lot rather than
 // the node/handle/text split a said line gets, because an action is one
 // sentence about somebody rather than a thing they typed.
-constexpr Color kDefAction = Color::Yellow;
+constexpr Color kDefAction = Color::Handle;
+constexpr Color kOldAction = Color::Yellow;
 Color    g_cAction = kDefAction;
 
 // Actions are rate limited separately from ordinary lines. The room's token
@@ -250,7 +271,8 @@ constexpr uint32_t kActWindow = 30000;      // ms
 uint8_t  g_actCount[BBS_MAX_NODES + 2] = {};
 uint32_t g_actSince[BBS_MAX_NODES + 2] = {};
 
-constexpr Color kDefMark = Color::Cyan;
+constexpr Color kDefMark = Color::Head;
+constexpr Color kOldMark = Color::Cyan;
 Color    g_cMark   = kDefMark;          // the --> on a line from the board
 
 // kMark: what the board says, versus what a person said.
@@ -319,6 +341,17 @@ bool     g_writeRoom[BBS_MAX_NODES + 2] = {};
 int16_t  g_writeDrop[BBS_MAX_NODES + 2] = {};
 uint8_t  g_mailDays  = kMailDays;
 
+// roomColour: a color_ line's value. "theme", or the colour that was this
+// key's default before themes, is the role; any other colour the sysop's
+// own pick, literal; anything unreadable leaves the setting as it was.
+Color roomColour(const char* value, Color was, Color oldDefault, Color role) {
+    if (!strcasecmp(value, "theme")) return role;
+    Color c = colorByName(value, static_cast<Color>(0xFF));
+    if (static_cast<uint8_t>(c) >= 16) return was;
+    if (c == oldDefault) return role;
+    return literal(c);
+}
+
 void readKey(void* ctx, const char* key, const char* value) {
     (void)ctx;
     if (!strcmp(key, "room")) snprintf(g_room, sizeof(g_room), "%.19s", value);
@@ -330,17 +363,17 @@ void readKey(void* ctx, const char* key, const char* value) {
         long v = strtol(value, nullptr, 10);
         if (v >= kHistMin && v <= kHistCeil) g_histMax = static_cast<uint16_t>(v);
     }
-    else if (!strcmp(key, "color_node"))   g_cNode   = colorByName(value, g_cNode);
-    else if (!strcmp(key, "color_punct"))  g_cPunct  = colorByName(value, g_cPunct);
-    else if (!strcmp(key, "color_handle")) g_cHandle = colorByName(value, g_cHandle);
-    else if (!strcmp(key, "color_text"))   g_cText   = colorByName(value, g_cText);
-    else if (!strcmp(key, "color_old"))    g_cOld    = colorByName(value, g_cOld);
-    else if (!strcmp(key, "color_notice")) g_cNotice = colorByName(value, g_cNotice);
-    else if (!strcmp(key, "color_room"))   g_cRoom   = colorByName(value, g_cRoom);
-    else if (!strcmp(key, "color_marker")) g_cMark   = colorByName(value, g_cMark);
-    else if (!strcmp(key, "color_private")) g_cPriv  = colorByName(value, g_cPriv);
-    else if (!strcmp(key, "color_pmark"))   g_cPmark = colorByName(value, g_cPmark);
-    else if (!strcmp(key, "color_action"))  g_cAction = colorByName(value, g_cAction);
+    else if (!strcmp(key, "color_node")) g_cNode = roomColour(value, g_cNode, kOldNode, kDefNode);
+    else if (!strcmp(key, "color_punct")) g_cPunct = roomColour(value, g_cPunct, kOldPunct, kDefPunct);
+    else if (!strcmp(key, "color_handle")) g_cHandle = roomColour(value, g_cHandle, kOldHandle, kDefHandle);
+    else if (!strcmp(key, "color_text")) g_cText = roomColour(value, g_cText, kOldText, kDefText);
+    else if (!strcmp(key, "color_old")) g_cOld = roomColour(value, g_cOld, kOldOld, kDefOld);
+    else if (!strcmp(key, "color_notice")) g_cNotice = roomColour(value, g_cNotice, kOldNotice, kDefNotice);
+    else if (!strcmp(key, "color_room")) g_cRoom = roomColour(value, g_cRoom, kOldRoom, kDefRoom);
+    else if (!strcmp(key, "color_marker")) g_cMark = roomColour(value, g_cMark, kOldMark, kDefMark);
+    else if (!strcmp(key, "color_private")) g_cPriv = roomColour(value, g_cPriv, kOldPriv, kDefPriv);
+    else if (!strcmp(key, "color_pmark")) g_cPmark = roomColour(value, g_cPmark, kOldPmark, kDefPmark);
+    else if (!strcmp(key, "color_action")) g_cAction = roomColour(value, g_cAction, kOldAction, kDefAction);
     else if (!strcmp(key, "mail_slots")) {
         long v = strtol(value, nullptr, 10);
         if (v >= 0 && v <= kMailSlots) g_mailSlots = static_cast<uint8_t>(v);
@@ -3666,9 +3699,9 @@ namespace {
 // the one spelling of each that colorName writes back.
 // ---------------------------------------------------------------------------
 constexpr char kColourPick[] =
-    "black|white|red|cyan|purple|green|blue|yellow|orange|brown|ltred|darkgrey|grey|ltgreen|ltblue|ltgrey";
+    "theme|black|white|red|cyan|purple|green|blue|yellow|orange|brown|ltred|darkgrey|grey|ltgreen|ltblue|ltgrey";
 
-const PluginSetting kSettings[] = {
+constexpr PluginSetting kSettings[] = {
     { "room",       "Room",      PS_TEXT, 0, 0, 19, nullptr, nullptr, "Room name" },
     { "rate",       "Rate/min",  PS_NUM,  6, 600, 3, "Lines a minute one caller may send.", nullptr,
       "Lines a minute, each" },
@@ -3702,6 +3735,8 @@ const PluginSetting kSettings[] = {
     { "color_action",  "Actions", PS_CYCLE, 0, 0, 8, "An action line, whole.",
       kColourPick, "Action lines" },
 };
+static_assert(cfgw::fields(kSettings),
+              "a CONFIG label or note is wider than its column (cfgwidth.h)");
 
 // Each colour key and the colour it sets, for setting() below. The same
 // eleven readKey reads; a key in one and not the other shows blank here.
@@ -3727,7 +3762,7 @@ void setting(const char* key, char* out, size_t n) {
         snprintf(out, n, "%u colours", static_cast<unsigned>(sizeof(kColourKeys) / sizeof(kColourKeys[0])));
     else
         for (const ColourKey& ck : kColourKeys)
-            if (!strcmp(key, ck.key)) snprintf(out, n, "%s", colorName(*ck.c));
+            if (!strcmp(key, ck.key)) snprintf(out, n, "%s", isRole(*ck.c) ? "theme" : colorName(*ck.c));
 }
 
 } // namespace

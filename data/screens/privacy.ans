@@ -1,68 +1,68 @@
-@CLS@[1;37m                        THE RISKS OF AN UNENCRYPTED BBS
-[0;36m                       and what it means for your privacy
-[0;34m  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
+@CLS@@VALUE@                        THE RISKS OF AN UNENCRYPTED BBS
+@RULE@                       and what it means for your privacy
+@RULE@  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
 
-[0;37m  Four short pages. They take a minute,
-[0;37m  and they are the minute worth spending.
+@BODY@  Four short pages. They take a minute,
+@BODY@  and they are the minute worth spending.
 
-[1;36m  TELNET IS NOT ENCRYPTED
+@HEAD@  TELNET IS NOT ENCRYPTED
 
-[0;37m  Telnet has no encryption. It never has,
-[0;37m  and on this board it never will.
+@BODY@  Telnet has no encryption. It never has,
+@BODY@  and on this board it never will.
 
-[0;37m  Everything you type crosses the network as readable text. What you say,
-[0;37m  and the password you type to get in.
+@BODY@  Everything you type crosses the network as readable text. What you say,
+@BODY@  and the password you type to get in.
 
-[0;37m  That is not an oversight. It is the price of letting a 1982
-[0;37m  computer call, and a C64 cannot do encryption.
-[0;37m  Better to tell you than quietly pretend.
+@BODY@  That is not an oversight. It is the price of letting a 1982
+@BODY@  computer call, and a C64 cannot do encryption.
+@BODY@  Better to tell you than quietly pretend.
 
-[1;30m                                                                   Page 1 of 4
-@CLS@[1;37m                            WHAT THAT ACTUALLY RISKS
-[0;34m  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
+@DIM@                                                                   Page 1 of 4
+@CLS@@VALUE@                            WHAT THAT ACTUALLY RISKS
+@RULE@  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
 
-[0;37m  Reading your password needs two things:
-[0;37m  a sniffer, which is any program that records network traffic,
-[0;37m  and a position on the path between you and this board.
+@BODY@  Reading your password needs two things:
+@BODY@  a sniffer, which is any program that records network traffic,
+@BODY@  and a position on the path between you and this board.
 
-[0;37m  Who has that? Whoever runs the wifi you are on. Whoever runs the office
-[0;37m  network. Your internet provider, and the board's. Somebody who has put
-[0;37m  themselves in the middle on purpose.
+@BODY@  Who has that? Whoever runs the wifi you are on. Whoever runs the office
+@BODY@  network. Your internet provider, and the board's. Somebody who has put
+@BODY@  themselves in the middle on purpose.
 
-[0;37m  Not a stranger on the internet, then.
-[0;37m  It takes access, and most people simply do not have it.
+@BODY@  Not a stranger on the internet, then.
+@BODY@  It takes access, and most people simply do not have it.
 
-[0;37m  Low risk. Not no risk.
-[0;37m  Worth one unique password, not an afternoon of worry.
+@BODY@  Low risk. Not no risk.
+@BODY@  Worth one unique password, not an afternoon of worry.
 
-[1;30m                                                                   Page 2 of 4
-@CLS@[1;37m                          YOUR PASSWORD ON THIS BOARD
-[0;34m  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
+@DIM@                                                                   Page 2 of 4
+@CLS@@VALUE@                          YOUR PASSWORD ON THIS BOARD
+@RULE@  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
 
-[0;37m  It is never stored as you typed it. It is salted and hashed with
-[0;37m  SHA-256, a thousand rounds, and only the result is written down.
-[0;37m  Nobody can read it back, including the sysop.
+@BODY@  It is never stored as you typed it. It is salted and hashed with
+@BODY@  SHA-256, a thousand rounds, and only the result is written down.
+@BODY@  Nobody can read it back, including the sysop.
 
-[0;37m  That protects the file if the file is stolen.
-[0;37m  It does nothing for the wire, where you typed it in the clear.
+@BODY@  That protects the file if the file is stolen.
+@BODY@  It does nothing for the wire, where you typed it in the clear.
 
-[0;37m  And a hash is not magic.
-[0;37m  A common password still falls to a lookup table.
+@BODY@  And a hash is not magic.
+@BODY@  A common password still falls to a lookup table.
 
-[1;30m                                                                   Page 3 of 4
-@CLS@[1;37m                             WHAT THIS BOARD KNOWS
-[0;34m  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
+@DIM@                                                                   Page 3 of 4
+@CLS@@VALUE@                             WHAT THIS BOARD KNOWS
+@RULE@  ÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄÄ
 
-[0;37m  The sysop sees your handle, the address you called from, when you
-[0;37m  called and for how long, and the last command you ran. Staff can watch
-[0;37m  a node. Messages you leave sit in a file until they are read.
+@BODY@  The sysop sees your handle, the address you called from, when you
+@BODY@  called and for how long, and the last command you ran. Staff can watch
+@BODY@  a node. Messages you leave sit in a file until they are read.
 
-[0;37m  Assume whoever owns the machine can read what is on it.
-[0;37m  That is true everywhere. Here you at least know who they are.
+@BODY@  Assume whoever owns the machine can read what is on it.
+@BODY@  That is true everywhere. Here you at least know who they are.
 
-[0;37m  Honestly? It is a cheap hobby board, and it is conversation.
+@BODY@  Honestly? It is a cheap hobby board, and it is conversation.
 
-[1;32m  Use a password you use nowhere else.
+@UP@  Use a password you use nowhere else.
 
-[1;30m                                                                   Page 4 of 4
-[0m
+@DIM@                                                                   Page 4 of 4
+@BODY@

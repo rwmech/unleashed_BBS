@@ -37,6 +37,7 @@
  */
 
 #include "term.h"
+#include "theme.h"
 #include <cstring>
 #include <cstdio>
 
@@ -148,8 +149,8 @@ void Term::setType(TermType t, Charset cs, uint8_t cols, uint8_t rows) {
     cs_   = cs;
     cols_ = cols;
     rows_ = rows;
-    rev_  = false;
-    cur_  = Color::LightGrey;
+    fl_  &= FL_IAC;
+    cur_  = static_cast<uint8_t>(Color::Body);
     esc_  = 0;
 }
 
@@ -191,6 +192,7 @@ Color colorByName(const char* name, Color fallback) {
 }
 
 const char* colorName(Color c) {
+    c = static_cast<Color>(static_cast<uint8_t>(c) & 0x7F);      // a literal's own name
     for (const ColorName& n : kColorNames) if (n.color == c) return n.name;
     return "white";
 }
@@ -228,14 +230,20 @@ void Term::init(ByteSink& o) {
                                 0x92,   // reverse off
                                 0x93 }; // clear screen
         o.put(seq, sizeof(seq));
-        color(o, Color::LightGrey);
+        fl_ &= FL_IAC;
+        color(o, Color::Body);
     } else if (isAnsi()) {
-        o.puts("\x1b[0m\x1b[2J\x1b[H");
+        // The body colour on the theme's background first, so the clear
+        // paints the whole screen in it (1.3.0): a bare ESC[0m clears to
+        // the terminal's own background, which is PowerShell's blue.
+        fl_ &= FL_IAC;
+        color(o, Color::Body);
+        o.puts("\x1b[2J\x1b[H");
     } else {
         o.puts("\r\n");
     }
-    rev_ = false;
-    cur_ = Color::LightGrey;
+    fl_ &= FL_IAC;
+    cur_ = static_cast<uint8_t>(Color::Body);
 }
 
 // ===========================================================================
@@ -330,8 +338,29 @@ uint8_t Term::textCols(ByteSink& o, const char* s, uint8_t maxCols) {
 // cursor-left or DEL, never a bare carriage return.
 // ---------------------------------------------------------------------------
 void Term::nl(ByteSink& o) {
-    if (isPet()) o.putc(0x0D);
+    if (isPet()) { o.putc(0x0D); lineEnded(); }
     else         o.puts("\r\n");
+}
+
+// lineEnded: a C64's RETURN turns reverse off by itself, so what Term
+// remembers about reverse has to end with the line too, or the next bar
+// colour is sent without its 0x12 (it thinks the bar is still on). Called
+// by nl and by the screen player for a 0x0D in a .seq.
+void Term::lineEnded() {
+    if (isPet()) fl_ &= static_cast<uint8_t>(~(FL_BAR | FL_REV));
+}
+
+// onGround: run an erase in the theme's own background. ESC[2J and ESC[K
+// erase in the current background, which under a bar role (a title, Hot
+// Dog Stand's risk) is the bar's: a black stripe to the end of a red line,
+// or a whole black screen after a cls. So the body colour first, and the
+// pen put back after.
+void Term::onGround(ByteSink& o, const char* seq) {
+    if (!(fl_ & FL_BAR)) { o.puts(seq); return; }
+    const uint8_t keep = cur_;
+    pen(o, static_cast<uint8_t>(Color::Body));
+    o.puts(seq);
+    pen(o, keep);
 }
 
 // ---------------------------------------------------------------------------
@@ -339,12 +368,22 @@ void Term::nl(ByteSink& o) {
 // ---------------------------------------------------------------------------
 void Term::cls(ByteSink& o) {
     if (isPet())       o.putc(0x93);
-    else if (isAnsi()) o.puts("\x1b[2J\x1b[H");
+    else if (isAnsi()) {
+        // The current colour again first (1.3.0): ESC[2J erases in the
+        // current background, and a screen file's own ESC[0m may have left
+        // the terminal's default there rather than the theme's.
+        if (fl_ & FL_BAR) {
+            pen(o, static_cast<uint8_t>(Color::Body));   // never clear in a bar's background
+        } else {
+            pen(o, cur_);
+        }
+        o.puts("\x1b[2J\x1b[H");
+    }
     else               o.puts("\r\n\r\n");
 }
 
 // ---------------------------------------------------------------------------
-// color: foreground color (backgrounds are left to the terminal)
+// color / colorLiteral / pen: a colour, through the theme or not.
 //
 // Every colour leads with SGR 0, so setting a colour is self-contained.
 // Before this, half the palette emitted ESC[1;NNm, which sets bold and a
@@ -353,20 +392,88 @@ void Term::cls(ByteSink& o) {
 // still set was decided by which C64 colour that row happened to be, which
 // is why some rows under a stale highlight looked fine and others were
 // filled blocks.
+//
+// Since 1.3.0 it also paints the theme's background, every time. That is
+// three bytes a change, and it is what makes the default theme black on a
+// terminal whose own background is not (PowerShell's blue), and C64 blue
+// and Hot Dog Stand what they say they are. A bar role (a title) paints its
+// own background instead, and on PETSCII is reverse on, which the next
+// colour turns off.
 // ---------------------------------------------------------------------------
 void Term::color(ByteSink& o, Color c) {
-    uint8_t i = static_cast<uint8_t>(c) & 0x0F;
-    cur_ = c;                                   // for reverse(o, false)
-    if (isPet()) {
-        o.putc(kPetColor[i]);
-    } else if (isAnsi()) {
-        char buf[16];                           // worst case "\x1b[0;37;1;7m"
-        snprintf(buf, sizeof(buf), "\x1b[0;%u%s%sm",
-                 kAnsiColor[i].fg,
-                 kAnsiColor[i].bold ? ";1" : "",
-                 rev_ ? ";7" : "");
-        o.puts(buf);
+    pen(o, static_cast<uint8_t>(c));
+}
+
+void Term::colorLiteral(ByteSink& o, Color c) {
+    pen(o, static_cast<uint8_t>((static_cast<uint8_t>(c) & 0x0F) | 0x80));
+}
+
+void Term::pen(ByteSink& o, uint8_t p) {
+    cur_ = p;                                   // for reverse(o, false)
+    uint8_t c = p & 0x7F;
+    uint8_t r = (p & 0x80) ? 0xFF : theme::roleOf(static_cast<Color>(c));
+    uint8_t fg, petC, bg = theme::ansiBg();
+    bool bold, bar = false;
+    if (r == 0xFF) {
+        uint8_t i = c & 0x0F;
+        fg   = kAnsiColor[i].fg - 30;
+        bold = kAnsiColor[i].bold != 0;
+        petC = i;
+    } else {
+        theme::Ink k = theme::role(r);
+        fg   = k.ansiFg;
+        bold = k.ansiBold;
+        petC = k.petColor;
+        bar  = isPet() ? k.petBar : k.bar;
+        if (k.bar) bg = k.ansiBarBg;
     }
+    if (isPet()) {
+        if ((fl_ & FL_BAR) && !bar) {
+            o.putc(0x92);                       // the bar ends here
+            if (fl_ & FL_REV) o.putc(0x12);     // a reverse somebody asked for stays
+        } else if (bar && !(fl_ & (FL_BAR | FL_REV))) {
+            o.putc(0x12);
+        }
+        o.putc(kPetColor[petC & 0x0F]);
+    } else if (isAnsi()) {
+        const bool rev = (fl_ & FL_REV) != 0;
+        const uint8_t want = static_cast<uint8_t>((fg & 7) | (bold ? 8 : 0) | ((bg & 7) << 4) | (rev ? 0x80 : 0));
+        char buf[20];                           // worst case "\x1b[0;37;1;47;7m"
+        bool delta = false;
+        if ((fl_ & (FL_CMP | FL_SENT)) == (FL_CMP | FL_SENT)) {
+            const uint8_t was = sent_;
+            if (want == was) {
+                delta = true;
+                buf[0] = '\0';                  // the terminal is already there
+            } else if (!((was & 8) && !bold) && !((was & 0x80) && !rev)) {
+                // Only things to turn on or change: the parts that moved.
+                int n = snprintf(buf, sizeof(buf), "\x1b[");
+                const char* sep = "";
+                if ((was & 7) != (want & 7)) {
+                    n += snprintf(buf + n, sizeof(buf) - n, "%s%u", sep, static_cast<unsigned>(30 + fg));
+                    sep = ";";
+                }
+                if (bold && !(was & 8)) { n += snprintf(buf + n, sizeof(buf) - n, "%s1", sep); sep = ";"; }
+                if ((was & 0x70) != (want & 0x70)) {
+                    n += snprintf(buf + n, sizeof(buf) - n, "%s%u", sep, static_cast<unsigned>(40 + bg));
+                    sep = ";";
+                }
+                if (rev && !(was & 0x80)) snprintf(buf + n, sizeof(buf) - n, "%s7", sep);
+                strncat(buf, "m", sizeof(buf) - strlen(buf) - 1);
+                delta = true;
+            }
+        }
+        if (!delta)
+            snprintf(buf, sizeof(buf), "\x1b[0;%u%s;%u%sm",
+                     static_cast<unsigned>(30 + fg), bold ? ";1" : "",
+                     static_cast<unsigned>(40 + bg), rev ? ";7" : "");
+        const bool ok = !buf[0] || o.puts(buf);
+        sent_ = want;
+        if (ok && (fl_ & FL_CMP)) fl_ |= FL_SENT;
+        else                      fl_ &= static_cast<uint8_t>(~FL_SENT);
+    }
+    if (bar) fl_ |= FL_BAR;
+    else     fl_ &= static_cast<uint8_t>(~FL_BAR);
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +481,7 @@ void Term::color(ByteSink& o, Color c) {
 // is refused.
 // ---------------------------------------------------------------------------
 bool Term::eolClear(ByteSink& o) {
-    if (!isAnsi() || rev_) return false;
+    if (!isAnsi() || (fl_ & (FL_REV | FL_BAR))) return false;
     o.puts("\x1b[K");
     return true;
 }
@@ -383,13 +490,16 @@ bool Term::eolClear(ByteSink& o) {
 // reset: default attributes
 // ---------------------------------------------------------------------------
 void Term::reset(ByteSink& o) {
-    rev_ = false;
-    cur_ = Color::LightGrey;
+    fl_ &= FL_IAC;
     if (isPet()) {
         o.putc(0x92);
-        color(o, Color::LightGrey);
+        color(o, Color::Body);
     } else if (isAnsi()) {
-        o.puts("\x1b[0m");
+        // Body on the theme's background, never a bare ESC[0m, which would
+        // hand the line back to the terminal's own background (1.3.0).
+        color(o, Color::Body);
+    } else {
+        cur_ = static_cast<uint8_t>(Color::Body);
     }
 }
 
@@ -409,11 +519,26 @@ void Term::reset(ByteSink& o) {
 // clears reverse there in any case.
 // ---------------------------------------------------------------------------
 void Term::reverse(ByteSink& o, bool on) {
-    rev_ = on;
-    if (isPet())  { o.putc(on ? 0x12 : 0x92); return; }
+    if (on) fl_ |= FL_REV;
+    else    fl_ &= static_cast<uint8_t>(~FL_REV);
+    if (isPet())  {
+        o.putc(on ? 0x12 : 0x92);
+        if (!on) fl_ &= static_cast<uint8_t>(~FL_BAR);   // 0x92 ended a bar too
+        return;
+    }
     if (!isAnsi()) return;
-    if (on) o.puts("\x1b[7m");
-    else    color(o, cur_);
+    if (on) {
+        if ((fl_ & FL_SENT) && (sent_ & 0x80)) return;   // a compact draw: already reversed
+        if (o.puts("\x1b[7m")) sent_ |= 0x80;
+        else                    fl_ &= static_cast<uint8_t>(~FL_SENT);
+    } else {
+        pen(o, cur_);
+    }
+}
+
+void Term::compact(bool on) {
+    if (on) fl_ = static_cast<uint8_t>((fl_ | FL_CMP) & ~FL_SENT);
+    else    fl_ &= static_cast<uint8_t>(~(FL_CMP | FL_SENT));
 }
 
 // ---------------------------------------------------------------------------
@@ -487,8 +612,9 @@ void Term::eraseBack(ByteSink& o, uint8_t n) {
     if (isPet()) { for (uint8_t i = 0; i < n; ++i) o.putc(0x14); return; }
     if (isAnsi() && n > 1) {
         char buf[16];
-        snprintf(buf, sizeof(buf), "\x1b[%uD\x1b[K", n);
+        snprintf(buf, sizeof(buf), "\x1b[%uD", n);
         o.puts(buf);
+        onGround(o, "\x1b[K");
         return;
     }
     putRepeat(o, "\b \b", n);
@@ -499,7 +625,7 @@ void Term::eraseBack(ByteSink& o, uint8_t n) {
 // terminal has no native erase)
 // ---------------------------------------------------------------------------
 void Term::eraseEol(ByteSink& o, uint8_t hint) {
-    if (isAnsi()) { o.puts("\x1b[K"); return; }
+    if (isAnsi()) { onGround(o, "\x1b[K"); return; }
     for (uint8_t i = 0; i < hint; ++i) o.putc(' ');
     left(o, hint);
 }
@@ -513,7 +639,7 @@ void Term::glyph(ByteSink& o, Glyph g) {
             case Glyph::Block: {
                 const uint8_t s[] = {0x12, 0x20, 0x92};   // reverse space
                 o.put(s, 3);
-                if (rev_) o.putc(0x12);                   // restore reverse
+                if (fl_ & (FL_REV | FL_BAR)) o.putc(0x12); // restore reverse
                 break;
             }
             case Glyph::Shade:  o.putc(0xA6); break; // checker
@@ -570,7 +696,7 @@ void Term::cp437(ByteSink& o, uint8_t b) {
     if (cs_ == Charset::Utf8) { putUtf8(o, kCp437Hi[b - 0x80]); return; }
     if (cs_ == Charset::Cp437) {
         o.putc(b);
-        if (b == 0xFF && iacEsc_) o.putc(0xFF);   // telnet IAC escape
+        if (b == 0xFF && (fl_ & FL_IAC)) o.putc(0xFF);   // telnet IAC escape
         return;
     }
     o.putc('?');

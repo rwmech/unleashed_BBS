@@ -34,6 +34,10 @@
  */
 
 #include "form.h"
+#include "cfgwidth.h"
+#ifdef BBS_HOST
+#include "../platform/platform.h"   // plat::log, for the width audit
+#endif
 #include "fx.h"
 #include <cstring>
 #include <cstdio>
@@ -99,18 +103,39 @@ void Form::begin(const char* title, FormField* fields, uint8_t count, Term& t, T
     opened_ = 0;
     while (focus_ < n_ && !editable(f_[focus_])) ++focus_;
 
+#ifdef BBS_HOST
+    // Every label against its column and every note against the status
+    // line, as the form opens (1.3.0). Both are cut silently on screen, so a
+    // too-long one looks like a finished word on a terminal and only reads
+    // wrong to somebody who knows what it should say; three have shipped.
+    // The CONFIG tables are also checked at compile time (core/cfgwidth.h);
+    // this catches what is built at run time (CONFIG sats, a PS_GROW row),
+    // and test_config_widths walks every page at 40 and 80 looking for it.
+    for (uint8_t i = 0; i < n_; ++i) {
+        if (cfgw::cols(f_[i].label) > labelWidth(t))
+            plat::log("form: CUT label '%s' is %u columns, the column is %u",
+                      f_[i].label, cfgw::cols(f_[i].label), labelWidth(t));
+        if (f_[i].note && cfgw::cols(f_[i].note) > statusW(t))
+            plat::log("form: CUT note '%s' is %u columns, the status line is %u",
+                      f_[i].note, cfgw::cols(f_[i].note), statusW(t));
+    }
+#endif
     t.reset(tl);
     t.cls(tl);
-    t.color(tl, Color::Yellow);
+    t.compact(true);                             // all Term from here to the end (after reset, which clears it)
+    // The form's title is a heading, not a key (1.3.0, the theme spec's
+    // defect list): yellow is for keys to press.
+    t.color(tl, Color::Head);
     fx::scramble(t, tl, title, 8, 45);
     t.nl(tl);
-    t.color(tl, Color::Cyan);
+    t.color(tl, Color::Rule);
     // 79 at 80 and at 132 alike: the form clears the screen and is 80 wide,
     // so a 131 column rule would underline nothing.
     fx::rule(t, tl, lineWidth(t));
     t.nl(tl);
 
     if (!positional(t)) {                        // plain ASCII: one prompt per line
+        t.compact(false);
         linePrompt(t, tl);
         return;
     }
@@ -124,6 +149,7 @@ void Form::begin(const char* title, FormField* fields, uint8_t count, Term& t, T
     statusForFocus(t, tl);
     t.cursor(tl, true);
     placeCursor(t, tl);
+    t.compact(false);
 }
 
 // ===========================================================================
@@ -160,8 +186,9 @@ void Form::drawField(uint8_t i, Term& t, Timeline& tl) {
         if (focused) { t.reverse(tl, true); t.color(tl, Color::White); }
         else         t.color(tl, Color::LightGreen);
         t.text(tl, "[ ");
-        size_t k = 0;                         // "[ " + 23 + " ]" at 40, 52 at 80
-        for (; k < len && k + 4 < bw; ++k) t.ch(tl, f.buf[k]);
+        // Columns, not bytes (1.3.0): a value may carry the micro sign, and
+        // its two bytes through ch() print as "??", the old ??nleashed bug.
+        size_t k = t.textCols(tl, f.buf, static_cast<uint8_t>(bw > 4 ? bw - 4 : 0));   // 23 at 40, 52 at 80
         for (; k + 4 < bw; ++k) t.ch(tl, ' ');
         t.text(tl, " ]");
         if (focused) t.reverse(tl, false);
@@ -175,10 +202,12 @@ void Form::drawField(uint8_t i, Term& t, Timeline& tl) {
         t.right(tl, 1);
         if (focused) { t.reverse(tl, true); t.color(tl, Color::White); }
         else         t.color(tl, editable(f) ? Color::Grey : Color::DarkGrey);
-        for (size_t k = 0; k < showLen; ++k) t.ch(tl, mask ? '*' : shown[k]);
+        size_t used = showLen;
+        if (mask) for (size_t k = 0; k < showLen; ++k) t.ch(tl, '*');
+        else      used = t.textCols(tl, shown, static_cast<uint8_t>(showLen));   // a µ is one column
         char fill = focused ? ' ' : (editable(f) ? '.' : ' ');
         if (!focused) t.color(tl, Color::DarkGrey);
-        for (size_t k = showLen; k < bw; ++k) t.ch(tl, fill);
+        for (size_t k = used; k < bw; ++k) t.ch(tl, fill);
         if (focused) t.reverse(tl, false);
         return;
     }
@@ -458,10 +487,12 @@ Form::Res Form::keyPositional(int k, Term& t, Timeline& tl) {
 // ---------------------------------------------------------------------------
 void Form::redraw(uint8_t i, Term& t, Timeline& tl) {
     if (!positional(t) || !f_ || i >= n_) return;
+    t.compact(true);
     t.cursor(tl, false);
     drawField(i, t, tl);
     t.cursor(tl, true);
     placeCursor(t, tl);
+    t.compact(false);
 }
 
 // ---------------------------------------------------------------------------

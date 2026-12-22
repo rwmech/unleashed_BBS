@@ -60,11 +60,35 @@ public:
 enum class TermType : uint8_t { Unknown, Ascii, Ansi, Pet40, Pet80 };
 enum class Charset  : uint8_t { Ascii, Cp437, Utf8, Petscii };
 
-// C64 palette order, mapped to the nearest ANSI color on PC terminals
+// C64 palette order, mapped to the nearest ANSI color on PC terminals.
+//
+// The sixteen palette names are also the vocabulary the board's own UI has
+// always spoken in, as meanings: Grey is body text, DarkGrey a note, Yellow
+// a key. Since 1.3.0 (themes, src/core/theme.h) Term::color remaps the nine
+// the UI uses that way through the active theme, and passes the other six
+// through as themselves. The fourteen values after LightGrey name a theme
+// role outright, for a site whose meaning is not its colour's (a handle, a
+// rule, a title bar). APPENDED: the palette's numbers are indexes into the
+// PETSCII and ANSI tables and into every colour name a config file holds.
+// Term::colorLiteral is the way round the theme, for a colour somebody
+// chose by name (a caller's @RED@, a sysop's chat colour).
 enum class Color : uint8_t {
     Black, White, Red, Cyan, Purple, Green, Blue, Yellow,
-    Orange, Brown, LightRed, DarkGrey, Grey, LightGreen, LightBlue, LightGrey
+    Orange, Brown, LightRed, DarkGrey, Grey, LightGreen, LightBlue, LightGrey,
+    // roles (1.3.0), theme.h's order
+    Title, Head, Rule, Body, Dim, Value, Key, Action, Handle, Ident, Up, Warn, Risk, Busy
 };
+
+// literal: a palette colour marked to be drawn exactly as named, whatever
+// the theme (1.3.0). Bit 7 on a Color is that mark, and Term::color honours
+// it, so a colour a sysop picked can be stored and passed about as a Color
+// like any other and still never be remapped. colorName reads through it.
+constexpr Color literal(Color c) {
+    return static_cast<Color>((static_cast<uint8_t>(c) & 0x0F) | 0x80);
+}
+constexpr bool isRole(Color c) {
+    return (static_cast<uint8_t>(c) & 0x80) == 0 && static_cast<uint8_t>(c) >= 16;
+}
 
 // colorByName: a colour written in a config file ("cyan", "ltgreen") to a
 // palette entry. Returns fallback when the name is not one of ours, so a
@@ -104,8 +128,8 @@ public:
     void setType(TermType t, Charset cs, uint8_t cols, uint8_t rows);
     void setGeometry(uint8_t cols, uint8_t rows) { if (cols) cols_ = cols; if (rows) rows_ = rows; }
     // telnet sessions must double any 0xFF data byte (IAC IAC)
-    void setIacEscape(bool on) { iacEsc_ = on; }
-    bool iacEscape()   const { return iacEsc_; }
+    void setIacEscape(bool on) { if (on) fl_ |= FL_IAC; else fl_ &= static_cast<uint8_t>(~FL_IAC); }
+    bool iacEscape()   const { return (fl_ & FL_IAC) != 0; }
     TermType type()    const { return type_; }
     Charset  charset() const { return cs_; }
     uint8_t  cols()    const { return cols_; }
@@ -143,8 +167,16 @@ public:
     uint8_t textCols(ByteSink& o, const char* s, uint8_t maxCols);
     void nl(ByteSink& o);
     void cls(ByteSink& o);
+    // color: a colour through the theme. A role (Color::Title and after),
+    // or a palette name the board's UI uses as a meaning, which the theme
+    // remaps (theme.h). Self-contained on ANSI: SGR 0, the ink, the
+    // theme's background, reverse if it is on.
     void color(ByteSink& o, Color c);
-    void reset(ByteSink& o);                       // default color, no reverse
+    // colorLiteral: a palette colour exactly as named, in every theme (a
+    // caller's own @RED@, a sysop's chat colour). The background is still
+    // the theme's, so a caller's colour never punches a hole in it.
+    void colorLiteral(ByteSink& o, Color c);
+    void reset(ByteSink& o);                       // body colour, no reverse
     void reverse(ByteSink& o, bool on);
 
     // eolClear: erase from the cursor to the end of the line, and say
@@ -156,6 +188,22 @@ public:
     // edge of the screen rather than clear the row, and terminals do not
     // agree with each other about it. Spaces are unambiguous there.
     bool eolClear(ByteSink& o);
+
+    // lineEnded: forget reverse and a bar at a PETSCII RETURN, which turns
+    // reverse off on a C64 (1.3.0). inBar: a bar role is the pen now.
+    void lineEnded();
+
+    // compact: between compact(true) and compact(false), an ANSI colour
+    // sends only what changed since the last one in the same draw, as long
+    // as nothing has to be turned OFF (bold or reverse off needs SGR 0, and
+    // SGR 22 and 27 are not things ANSI.SYS or SyncTERM can be trusted with).
+    // For a draw that is all Term calls with no bytes from anywhere else
+    // between (a form, 1.3.0): its full redraw went over the output room a
+    // key needs once every colour painted its background. The first colour
+    // of a draw is always sent whole, and a refused write sends the next
+    // whole, so the terminal can never be out of step with what is assumed.
+    void compact(bool on);
+    bool inBar() const { return (fl_ & FL_BAR) != 0; }
     void left(ByteSink& o, uint8_t n);             // non-destructive moves
     void right(ByteSink& o, uint8_t n);
     void up(ByteSink& o, uint8_t n);
@@ -178,16 +226,30 @@ public:
     void idle(KeyFn fn, void* ctx);
 
 private:
+    void pen(ByteSink& o, uint8_t p);
+    void onGround(ByteSink& o, const char* seq);
+
+    // FL_BAR: the last colour sent was a bar role (a title, Hot Dog Stand's
+    // risk), which on PETSCII is reverse on; the next colour turns it off.
+    // FL_CMP / FL_SENT: inside a compact draw (compact()), and sent_ holds
+    // what the last SGR left on the terminal.
+    enum : uint8_t { FL_REV = 1, FL_IAC = 2, FL_BAR = 4, FL_CMP = 8, FL_SENT = 16 };
+
     TermType type_ = TermType::Unknown;
     Charset  cs_   = Charset::Ascii;
     uint8_t  cols_ = 80;
     uint8_t  rows_ = 24;
-    bool     rev_  = false;
-    // The last colour set. reverse(o,false) re-asserts it instead of sending
+    // The last colour set, as a pen: the Color value, with bit 7 set for a
+    // literal one. reverse(o,false) re-asserts it instead of sending
     // ESC[27m, so turning reverse off does not depend on the terminal
-    // implementing the least widely supported code in the SGR set.
-    Color    cur_  = Color::LightGrey;
-    bool     iacEsc_ = false;
+    // implementing the least widely supported code in the SGR set. The
+    // flags were two bools; with the bar flag beside them they are one
+    // byte, so a Term (and so a Session) did not grow.
+    uint8_t  cur_  = static_cast<uint8_t>(Color::Body);
+    uint8_t  fl_   = 0;
+    // The ANSI attributes the last SGR set, while FL_SENT: fg in bits 0-2,
+    // bold bit 3, background bits 4-6, reverse bit 7.
+    uint8_t  sent_ = 0;
 
     // input escape parser (ANSI arrow keys, stray CPR replies)
     uint8_t  esc_      = 0;   // 0 idle, 1 got ESC, 2 in CSI, 3 in SS3

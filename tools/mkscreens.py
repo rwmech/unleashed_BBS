@@ -1949,6 +1949,92 @@ def make_newsysop_asc():
     return doc_asc(NEWSYSOP40)
 
 
+# ---------------------------------------------------------------------------
+# Role tokens (1.3.0, internal/tty-ux-themes-2026-10-01.md section 2).
+#
+# Every colour the generators above write is converted, mechanically, to the
+# token the player resolves through the board's theme: the board's UI colour
+# for the same palette name becomes its role (Term::color's remap, theme.h),
+# and the six colours the UI does not use as a meaning stay themselves, as
+# a literal colour name the player draws exactly (@GREEN@). Blue rules and
+# the busy sign's red frame are the rule and risk roles instead, so they do
+# not vanish on C64 blue's and Hot Dog Stand's own backgrounds. So in the
+# default theme an ANSI screen draws nearly what it drew before (the rules
+# dark cyan, the frame bright red), on a painted black background; on
+# PETSCII the default theme's roles also move purple to light blue and the
+# greys a step lighter, which reads on a C64's blue; and every other theme
+# takes its own colours. This is a
+# conversion, not a redraw: the art and the words are untouched.
+#
+# A literal SGR in an .ans resets the terminal's background to its own
+# (ESC[0;37m on PowerShell is grey on blue); a token never does, which is
+# the reason to convert rather than leave the files alone.
+# ---------------------------------------------------------------------------
+_ROLE_OF_SGR = {
+    b"0": "BODY", b"": "BODY", b"0;37": "BODY", b"37": "BODY",
+    b"1;30": "DIM", b"0;1;30": "DIM",
+    b"1;37": "VALUE", b"0;1;37": "VALUE",
+    b"1;33": "KEY", b"0;1;33": "KEY",
+    b"1;34": "ACTION", b"0;1;34": "ACTION",
+    b"1;32": "UP", b"0;1;32": "UP",
+    b"1;31": "RISK", b"0;1;31": "RISK",
+    b"1;36": "HEAD", b"0;1;36": "HEAD",
+    b"0;36": "RULE", b"36": "RULE",          # dark cyan: no C64 name, the rule role
+    b"0;35": "IDENT", b"1;35": "IDENT", b"35": "IDENT",
+    b"0;33": "HANDLE", b"33": "HANDLE",      # VGA's one amber: @USER@'s colour
+    b"0;30": "BLACK", b"0;32": "GREEN", b"32": "GREEN",
+    # The stock rules and frames: blue rules are the rule role and the busy
+    # sign's dark red frame is risk, or C64 blue draws blue on blue and Hot
+    # Dog Stand red on red (code review, 1.3.0). In the default theme the
+    # rules come out the rule role's dark cyan and the frame bright red.
+    b"0;34": "RULE", b"34": "RULE",
+    b"0;31": "RISK", b"31": "RISK",
+}
+# PETSCII colour byte -> token, in Term's kPetColor order
+_ROLE_OF_PET = {
+    0x90: "BLACK", 0x05: "VALUE", 0x1C: "RISK", 0x9F: "HEAD", 0x9C: "IDENT", 0x1E: "GREEN",
+    0x1F: "RULE", 0x9E: "KEY", 0x81: "ORANGE", 0x95: "BROWN", 0x96: "RISK", 0x97: "DIM",
+    0x98: "BODY", 0x99: "UP", 0x9A: "ACTION", 0x9B: "BODY",
+}
+_SGR = re.compile(rb"\x1b\[([0-9;]*)m")
+
+
+def ansi_roles(data):
+    """Each SGR the theme can stand for becomes its token. One it cannot
+    (reverse, a background, an unusual combination) is left as written."""
+    def sub(m):
+        tok = _ROLE_OF_SGR.get(m.group(1))
+        return f"@{tok}@".encode("ascii") if tok else m.group(0)
+    return _SGR.sub(sub, data)
+
+
+def pet_roles(data):
+    """Each PETSCII colour byte becomes its token, written in the bytes
+    tokChar reads (0x41-0x5A). A @ already in the file is @@ and stays."""
+    out = bytearray()
+    for b in data:
+        tok = _ROLE_OF_PET.get(b)
+        out += f"@{tok}@".encode("ascii") if tok else bytes([b])
+    return bytes(out)
+
+
+_PALETTE = {"BLACK", "WHITE", "RED", "CYAN", "PURPLE", "GREEN", "BLUE", "YELLOW", "ORANGE",
+            "BROWN", "LTRED", "DARKGREY", "GREY", "LTGREEN", "LTBLUE", "LTGREY"}
+# The sample's name: ASCII capitals in an .ans, shifted PETSCII capitals
+# (0xC1-0xDA) in a .seq, where tokChar also reads them.
+_SAMPLE = re.compile(rb"@([A-Z]+)@(?=@@([A-Z]+|[\xc1-\xda]+)@)")
+
+
+def literal_samples(data):
+    """The CODES screen's colour samples are the colour they name in every
+    theme, as a caller's own @YELLOW@ is: a role token right before "@@NAME@"
+    becomes @NAME@ (code review, 1.3.0)."""
+    def sub(m):
+        name = bytes(b & 0x7F for b in m.group(2)).decode("ascii")
+        return f"@{name}@".encode("ascii") if name in _PALETTE else m.group(0)
+    return _SAMPLE.sub(sub, data)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     files = {
@@ -1990,6 +2076,12 @@ def main():
         "newsysop.asc": make_newsysop_asc(),
     }
     for name, data in files.items():
+        if name.endswith(".ans"):
+            data = ansi_roles(data)
+        elif name.endswith(".seq"):
+            data = pet_roles(data)
+        if name.startswith("codes."):
+            data = literal_samples(data)
         (OUT / name).write_bytes(data)
         print(f"{name:14s} {len(data):5d} bytes")
 

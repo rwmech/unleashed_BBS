@@ -154,6 +154,13 @@ struct SysConfig {
     // config struct free of an account dependency it does not otherwise
     // have, and the one place they must agree is the parser below.
     uint8_t  landing       = 1;            // LAND_MAIN
+    // The board's theme (1.3.0, CONFIG theme, src/core/theme.h): which of
+    // the six, and Custom's fourteen picks, two a byte (role 2k in the low
+    // nibble). The picks default to µnleashed's ANSI column, so a sysop who
+    // opens Custom starts from the board they already have. 8 bytes, beside
+    // the other bytes so the struct grows by exactly that.
+    uint8_t  theme         = 0;
+    uint8_t  themeCustom[7] = { 0x33, 0xF3, 0x1B, 0xE7, 0x47, 0x7D, 0x7A };
     bool     selfRegister  = true;
     bool     guestEnabled  = true;
     uint16_t guestMinutes  = BBS_GUEST_MINUTES;

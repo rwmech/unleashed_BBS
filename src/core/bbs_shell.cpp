@@ -621,7 +621,7 @@ void Bbs::statRow(Session& s, const char* label, const char* value, Color c, con
 void Bbs::statNum(Session& s, const char* label, uint32_t value, const char* note) {
     char num[16];
     fmtCommas(value, num, sizeof(num));
-    statRow(s, label, num, Color::LightGreen, note);
+    statRow(s, label, num, Color::Value, note);
 }
 
 // ---------------------------------------------------------------------------
@@ -808,7 +808,7 @@ void Bbs::rowSection(Session& s, const char* name) {
 }
 
 void Bbs::rowRule(Session& s) {
-    s.term.color(s.tl, Color::Cyan);
+    s.term.color(s.tl, Color::Rule);
     fx::rule(s.term, s.tl, rowWidth(s));
     s.term.nl(s.tl);
 }
@@ -846,15 +846,25 @@ void Bbs::rowBar(Session& s, Color c, const char* title, const char* right) {
     uint8_t avail = (reserve < w) ? static_cast<uint8_t>(w - reserve) : 1;
 
     if (t.isAnsi() || t.isPet()) {
-        t.color(tl, c);
-        t.reverse(tl, true);
-        t.color(tl, c);
+        // The house title bar is the theme's title role (1.3.0): one
+        // explicit SGR, ESC[0;30;46m in the default theme, where the old
+        // colour, reverse and colour again cost 24 bytes and bold under
+        // reverse meant something different on each terminal. Another
+        // colour (a forum's question bar) is still that colour reversed.
+        bool house = c == Color::Cyan || c == Color::Title;
+        if (house) {
+            t.color(tl, Color::Title);
+        } else {
+            t.color(tl, c);
+            t.reverse(tl, true);
+        }
         t.ch(tl, ' ');
         uint8_t drew = t.textCols(tl, title, avail);
         size_t used = 1 + drew + (rlen ? rlen + 1 : 0);
         for (size_t i = used; i < w; ++i) t.ch(tl, ' ');
         if (rlen) { t.text(tl, right); t.ch(tl, ' '); }
-        t.reverse(tl, false);
+        if (house) t.color(tl, Color::Body);
+        else       t.reverse(tl, false);
     } else {
         uint8_t drew = t.textCols(tl, title, avail);
         t.ch(tl, ' ');
@@ -1372,7 +1382,7 @@ uint8_t Bbs::nodeHead(Session& v, NodePlan plan) {
 // ---------------------------------------------------------------------------
 // nodeCells: one session's row in a plan, for viewer v, left open like
 // nodeHead. The colours are the same thing in the same colour on all three
-// screens: node LightBlue, rank marker by markColor, handle LightGreen (White
+// screens: node LightBlue, rank marker by markColor, handle Handle (White
 // for your own line, DarkGrey when hidden), doing Cyan, idle Grey going
 // DarkGrey past five minutes, minutes left Grey going LightRed under five,
 // address Grey, terminal DarkGrey, a free line DarkGrey.
@@ -1412,7 +1422,7 @@ uint8_t Bbs::nodeCells(Session& v, const Session& o, NodePlan plan) {
 
     const char* handle = o.user[0] ? o.user : preLoginName(o);
     const char* doing  = hidden ? (o.lurk ? "lurking" : "hidden") : doingText(o);
-    Color handleC = &o == &v ? Color::White : (hidden ? Color::DarkGrey : Color::LightGreen);
+    Color handleC = &o == &v ? Color::White : (hidden ? Color::DarkGrey : Color::Handle);
     Color doingC  = hidden ? Color::DarkGrey : Color::Cyan;
 
     // lastInput can be stamped from plat::millis() later in this pass than

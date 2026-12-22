@@ -81,6 +81,7 @@
  */
 
 #include "../core/plugin.h"
+#include "../core/cfgwidth.h"
 #include "../core/disk.h"              // fopen and opendir that tell the drive light (1.1.1)
 #include "../core/bbs.h"
 #include "../core/claims.h"
@@ -3034,7 +3035,7 @@ void hookRestore(Session& s) {
     filesPrompt(s);
 }
 
-const PluginSetting kSettings[] = {
+constexpr PluginSetting kSettings[] = {
     // path + name + four level words, each at most 6, with " | " between.
     // The long labels are for 80 columns (1.1.0).
     { "area1", "Area 1", PS_TEXT, 0, 0, kAreaValMax, nullptr, nullptr, "File area 1" },
@@ -3046,6 +3047,8 @@ const PluginSetting kSettings[] = {
     { "area7", "Area 7", PS_TEXT, 0, 0, kAreaValMax, nullptr, nullptr, "File area 7" },
     { "area8", "Area 8", PS_TEXT, 0, 0, kAreaValMax, nullptr, nullptr, "File area 8" },
 };
+static_assert(cfgw::fields(kSettings),
+              "a CONFIG label or note is wider than its column (cfgwidth.h)");
 
 void setting(const char* key, char* out, size_t n) {
     if (strncmp(key, "area", 4) != 0) return;

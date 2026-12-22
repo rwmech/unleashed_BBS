@@ -74,23 +74,31 @@ constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
 // for "up", warm for "waiting", risk for "look at this", dial for things
 // you can act on, busy for somebody wanting you, struct for headings.
 namespace tok {
-constexpr uint16_t kBg      = rgb(0x00, 0x00, 0x00);
-constexpr uint16_t kSurface = rgb(0x14, 0x14, 0x1B);   // an LED that is off
-constexpr uint16_t kRule    = rgb(0x2C, 0x2C, 0x38);   // rules, the LED's off ring
-constexpr uint16_t kInk     = rgb(0xC8, 0xC8, 0xC8);
-constexpr uint16_t kDim     = rgb(0x8A, 0x8A, 0x8A);
-constexpr uint16_t kFaint   = rgb(0x6A, 0x6A, 0x72);
-constexpr uint16_t kLive    = rgb(0x5D, 0xDC, 0x7A);
-constexpr uint16_t kWarm    = rgb(0xE0, 0xA9, 0x4E);
-constexpr uint16_t kDial    = rgb(0x7F, 0xD4, 0xFF);
-constexpr uint16_t kBusy    = rgb(0xEF, 0x8B, 0x5A);
-constexpr uint16_t kRisk    = rgb(0xE0, 0x6C, 0x6C);
-constexpr uint16_t kYellow  = rgb(0xFF, 0xD3, 0x5C);
-constexpr uint16_t kStruct  = rgb(0x4C, 0xE0, 0xE0);
-constexpr uint16_t kBar     = rgb(0x18, 0x2C, 0x78);   // row 1 of the header
-constexpr uint16_t kBand    = rgb(0x0E, 0x1A, 0x48);   // row 2, the status glyphs
-constexpr uint16_t kTrack   = rgb(0x4C, 0x7F, 0x99);   // dial at 60%, the dot's rail
-constexpr uint16_t kWhite   = rgb(0xFF, 0xFF, 0xFF);
+// Since 1.3.0 these are the board's theme (core/theme.h): inline variables,
+// one copy for every file that draws, which the panel sets from the theme
+// when it starts and whenever the theme's generation moves, then redraws
+// the glass whole. The values here are µnleashed's, so anything drawn
+// before the panel has started, and every host unit test, is the board as
+// it always looked. 34 bytes, on display boards only: nothing on a base
+// ESP32 uses them.
+inline uint16_t kBg      = rgb(0x00, 0x00, 0x00);
+inline uint16_t kSurface = rgb(0x14, 0x14, 0x1B);   // an LED that is off
+inline uint16_t kRule    = rgb(0x2C, 0x2C, 0x38);   // rules, the LED's off ring
+inline uint16_t kInk     = rgb(0xC8, 0xC8, 0xC8);
+inline uint16_t kDim     = rgb(0x8A, 0x8A, 0x8A);
+inline uint16_t kFaint   = rgb(0x6A, 0x6A, 0x72);
+inline uint16_t kLive    = rgb(0x5D, 0xDC, 0x7A);
+inline uint16_t kWarm    = rgb(0xE0, 0xA9, 0x4E);
+inline uint16_t kDial    = rgb(0x7F, 0xD4, 0xFF);
+inline uint16_t kBusy    = rgb(0xEF, 0x8B, 0x5A);
+inline uint16_t kRisk    = rgb(0xE0, 0x6C, 0x6C);
+inline uint16_t kYellow  = rgb(0xFF, 0xD3, 0x5C);
+inline uint16_t kStruct  = rgb(0x4C, 0xE0, 0xE0);
+inline uint16_t kBar     = rgb(0x18, 0x2C, 0x78);   // row 1 of the header
+inline uint16_t kBand    = rgb(0x0E, 0x1A, 0x48);   // row 2, the status glyphs
+inline uint16_t kTrack   = rgb(0x4C, 0x7F, 0x99);   // dial at 60%, the dot's rail
+inline uint16_t kWhite   = rgb(0xFF, 0xFF, 0xFF);
+inline uint16_t kBarInk  = rgb(0xC8, 0xC8, 0xC8);   // text on the header bar (1.3.0)
 } // namespace tok
 
 // unpack: a packed colour back to 8 bits a channel, the low bits filled from

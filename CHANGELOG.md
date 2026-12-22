@@ -24,6 +24,80 @@ Every released build of µnleashed BBS, newest first. Versions are `MAJOR.MINOR.
 
 A build is only marked **on hardware** once it has run on a real ESP32-WROOM-32E with a caller connected. Everything else is host-tested through `tools/testclient.py`.
 
+## 1.3.0-theme, unreleased (lane e)
+
+**Themes: one look for the whole board, the terminal and the display
+together.** Built to internal/tty-ux-themes-2026-10-01.md. Host-tested; not
+on hardware.
+
+- **CONFIG theme** (the second page): five prebuilt themes and Custom.
+  **µnleashed** (the site's colours, the default), **Amber terminal**,
+  **Green phosphor**, **C64 blue** and **Hot Dog Stand** (Windows 3.1), and
+  **Custom**, one of the sixteen colours for each of fourteen roles (title,
+  heading, rule, body, dim, value, key, action, handle, name, up, warn, risk,
+  busy) on **CONFIG colours**, which starts from any of the five. **Preview**
+  draws every role in the theme being chosen, before it is saved. One theme
+  for the board, never per caller, and it is live on Save.
+- **Every ANSI theme paints its background**, the default included: black
+  for µnleashed, Amber, Green and Custom, blue for C64 blue, red for Hot Dog
+  Stand. A board that painted none showed a terminal's own background
+  through every line (PowerShell's blue). Every colour is one self-contained
+  SGR that starts from 0, so nothing a previous colour left on survives it,
+  and SGR 27 is never sent.
+- **Handles are one colour everywhere** (the handle role, amber in
+  µnleashed): lists drew them green and screens amber. Chat's node numbers
+  are the action role, light blue.
+- **Defects fixed with it:** dim text, read-only rows and chat's private
+  lines were invisible on a C64's blue (the C64 blue theme moves each to a
+  colour that reads there); `Color` reached only 14 of the 16 ANSI colours;
+  a title bar spent 33 bytes of colour where it now spends one SGR; CONFIG's
+  page list was 26 rows on the WROOM, past a 24 row terminal, and is **two
+  columns at 80** (core pages left, plugins right), one column at 40 as before.
+- **The display boards follow the theme** (S3 boards with a screen): the
+  panel's colours come from the same roles and the glass redraws whole when
+  the theme changes. µnleashed keeps the panel's colours exactly. On a base
+  ESP32 CONFIG theme shows the display row greyed: "(ESP32-S3 boards with a
+  screen)".
+- **Screens name roles, not colours.** `tools/mkscreens.py` writes the stock
+  screens with `@TITLE@`, `@BODY@`, `@KEY@` and the rest in place of escape
+  codes, mechanically (no screen was redrawn), so they follow the theme; a
+  repeated role is sent once. A palette name in a screen (`@BLUE@`) is still
+  that colour whatever the theme. See SCREENS.md.
+- **Chat's colours follow the theme unless set.** `color_*` in `[plugin:chat]`
+  now default to `theme`; a value equal to the old default reads as `theme`
+  too, so a board that copied the shipped example follows the theme. A board
+  that set one to anything else keeps exactly that colour. **Migration note:**
+  a sysop who deliberately chose the old default (`ltgreen` handles, say) gets
+  the theme's colour instead; set it to something else to keep a fixed one.
+- **No CONFIG label or note can be cut by its column any more.** Every core
+  page's and plugin's table is checked at compile time against the 9/20
+  label columns and the 38/78 status line (`core/cfgwidth.h`), and the host
+  build logs `form: CUT` for anything built at run time;
+  `test_config_widths` walks every page at 40 and 80. Three such cuts had
+  shipped before this, and the check found two more on its first camera
+  build: CONFIG camera's Size and Names notes were 42 and 41 columns on a
+  38 column status line, so a 40 column sysop read "up to its larg". Both
+  are shorter now.
+- **A form's full draw sends only the colours that changed.** Painting the
+  background cost three bytes a colour change, and the 16 row CONFIG colours
+  page at 80 came to 2,766 bytes against the 2,600 a key needs free, which is
+  the size at which a redraw can lose its tail to a caller typing ahead
+  (1.1.0's bug). Inside a form's draw a colour now sends only what moved,
+  and anything that has to be turned off still starts again from SGR 0.
+- **Rules and frames in the stock screens are the rule and risk roles**, so
+  they no longer vanish blue on blue in C64 blue or red on red in Hot Dog
+  Stand; in the default the rules are dark cyan and the busy sign's frame
+  bright red. The CODES screen's colour samples are the colours they name in
+  every theme.
+- **Hot Dog Stand's risk is a black box on ANSI and plain light red on
+  PETSCII**, and an erase or a clear screen under it uses the theme's red,
+  never the box's black. A C64's RETURN ends reverse, and the board now
+  knows it, so a title bar on the next line is sent with its reverse again.
+- New host tests: `host/test_theme` (the escape stream of every theme, role
+  by role, and a compact draw checked against a whole one over 4,000 random
+  steps in each theme), `test_config_widths`, `test_config_theme`,
+  `test_config_colours_fits`.
+
 ## 1.2.2, 2026-10-07
 
 **A patch release: six things, and two of them are security fixes.** Every

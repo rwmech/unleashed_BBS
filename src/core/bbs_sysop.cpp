@@ -54,6 +54,8 @@
 #include "linkfam.h"
 #include "photos.h"
 #include "portmap.h"           // CONFIG network's "Mapped" row (1.2.2)
+#include "theme.h"             // CONFIG theme and CONFIG colours (1.3.0)
+#include "cfgwidth.h"          // every label and note against its column, at build time
 #include "../plugins/link.h"   // CONFIG sats (1.2.0): the link's pairings
 #include "satwords.h"
 #include "../platform/platform.h"
@@ -889,7 +891,13 @@ enum : uint8_t { CK_TEXT, CK_NUM, CK_YESNO, CK_LEVEL, CK_PASS, CK_SUB, CK_INFO, 
                  CK_OPTNUM, CK_CYCLE, CK_PAGE, CK_ZONE,
                  // CONFIG sats (1.2.0): a satellite's button, and a button
                  // that goes somewhere (another page, a LINK command).
-                 CK_SAT, CK_ACT };
+                 CK_SAT, CK_ACT,
+                 // CONFIG theme (1.3.0): the theme's cycle, by the names a
+                 // person reads, written as the file's word; a role's
+                 // colour, one of the sixteen names; and CONFIG colours'
+                 // Start, a cycle that refills the roles and is never
+                 // written itself.
+                 CK_THEME, CK_COLOUR, CK_START };
 
 struct CfgField {
     const char* key;      // key in system.cfg
@@ -927,7 +935,7 @@ constexpr const char kMasked[] = "********";       // shown for a password alrea
 // Each row carries its 40 column label and, where 20 columns say more, its
 // 80 column one (internal/tty-ux-forms-80-2026-09-24.md, section 3). The
 // notes are the same at both widths unless the spec gave a longer one.
-const CfgField kBoard[] = {
+constexpr CfgField kBoard[] = {
     { "board_name",        "Board",    CK_TEXT, 0, 0, 40, nullptr, "Board name" },
     // A typed "name.local" is normalised before the parser's check, since
     // that is the name a sysop sees their board by and so what they type.
@@ -998,7 +1006,7 @@ const CfgField kBoard[] = {
 // kClosedRow: where that row is, for an elevation that lands on it.
 constexpr uint8_t kClosedRow = static_cast<uint8_t>(sizeof(kBoard) / sizeof(kBoard[0]) - 1);
 
-const CfgField kLimits[] = {
+constexpr CfgField kLimits[] = {
     { "call_minutes",    "Per call", CK_NUM, 0, 0, 4, nullptr, "Minutes per call" },
     { "day_minutes",     "Per day",  CK_NUM, 0, 0, 4, nullptr, "Minutes per day" },
     { "who_refresh_min", "WHO min",  CK_NUM, 0, 0, 3, nullptr, "WHO refresh, min s" },
@@ -1006,13 +1014,13 @@ const CfgField kLimits[] = {
     { "max_users",       "Accounts", CK_NUM, 0, 0, 3, nullptr, "Account limit" },
 };
 
-const CfgField kAccounts[] = {
+constexpr CfgField kAccounts[] = {
     { "self_register", "Sign-ups",  CK_YESNO, 0, 0, 4, nullptr, "Callers may sign up" },
     { "guest",         "Guests",    CK_YESNO, 0, 0, 4, nullptr, "Guest calls" },
     { "guest_minutes", "Guest min", CK_NUM,   0, 0, 4, nullptr, "Guest call minutes" },
 };
 
-const CfgField kBackup[] = {
+constexpr CfgField kBackup[] = {
     { "backup_port",           "Port",     CK_NUM, 0, 0, 5, nullptr, "Backup web port" },
     { "backup_window_minutes", "Open for", CK_NUM, 0, 0, 4, nullptr, "Window open, minutes" },
 #if BBS_BOOT_GPIO < 0
@@ -1029,7 +1037,7 @@ const CfgField kBackup[] = {
 // "Co-sysop 1" is ten: both rows used to read "Co-sysop " and nobody could
 // tell which password they were changing. "Co-sysop1" is nine and keeps the
 // digit; at 80 there is room for the space.
-const CfgField kStaff[] = {
+constexpr CfgField kStaff[] = {
     { "sysop_password",    "Sysop",     CK_PASS, 0, 0, 32, nullptr, "Sysop password" },
     { "cosysop1_password", "Co-sysop1", CK_PASS, 0, 0, 32, nullptr, "Co-sysop 1 password" },
     { "cosysop2_password", "Co-sysop2", CK_PASS, 0, 0, 32, nullptr, "Co-sysop 2 password" },
@@ -1043,7 +1051,7 @@ const CfgField kStaff[] = {
 // The port (1.1.0) lives here for the same reason: it is where callers find
 // the board, and changing it under them would cut every line at once. Its
 // range and the clash with the backup port are the parser's (crossCheck).
-const CfgField kNetwork[] = {
+constexpr CfgField kNetwork[] = {
     { "wifi_ssid",     "Network",  CK_TEXT, 0, 0, 32, nullptr, "Wi-Fi network" },
     { "wifi_password", "Password", CK_PASS, 0, 0, 64, nullptr, "Wi-Fi password" },
     { "port",          "Port",     CK_NUM,  0, 0, 5, "Callers use it from the next restart.",
@@ -1147,7 +1155,7 @@ const CfgField kNetwork[] = {
 // The limits and the retention joined it (1.2.0): they were constants and
 // the built-in camera's own settings, and a camera sat's photos are the
 // same system's. Labels 9 at 40 and 20 at 80, notes 38 and 78.
-const CfgField kPhotos[] = {
+constexpr CfgField kPhotos[] = {
     { "camera", "Default", CK_TEXT, 0, 0, 16, "A name from CAMERA. Blank: built-in.",
       "Default camera",
       // 73 columns: the status line holds 78 (tty-ux-sats; it was 90).
@@ -1195,6 +1203,115 @@ const CfgField kPhotos[] = {
 #endif
 };
 
+// CONFIG theme (1.3.0, internal/tty-ux-themes-2026-10-01.md section 4):
+// the board's theme, a button to Custom's colours, a preview, and on a base
+// board the display's row, shown greyed (section 9): "(ESP32-S3 with a
+// screen)", in parentheses because colour alone cannot say "not here" on a
+// C64's blue screen or on plain ASCII. Sysop screens only, and never a
+// pitch: it names the part. Live at once on Save, like every theme change.
+constexpr CfgField kTheme[] = {
+    { "theme",          "Theme",    CK_THEME, 0, 0, 16,
+      "Space picks a theme. F1 saves.",
+      "Theme",
+      "Space steps through the themes. F1 saves, and every caller has it at once." },
+    { "theme_colours",  "Colours",  CK_ACT,   0, 0, 0,
+      "Custom's own 14 colours, a page.",
+      "Custom colours",
+      "Custom's fourteen colours, on a page of their own. Save this one first." },
+    { "theme_preview",  "Preview",  CK_ACT,   0, 0, 0,
+      "See it on your screen, unsaved.",
+      "Preview",
+      "Every colour on one screen, the theme picked above, before you save." },
+#ifdef BBS_HAS_LCD
+    { "theme_display",  "Display",  CK_INFO,  0, 0, 27,
+      "The panel takes the theme too.",
+      "Display colours",
+      "The panel on this board takes the same theme, redrawn when it changes." },
+#else
+    { "theme_display",  "Display",  CK_INFO,  0, 0, 27,
+      "Needs an ESP32-S3 with a screen.",
+      "Display colours",
+      "Display colours need an ESP32-S3 board with a screen." },
+#endif
+};
+
+// CONFIG colours (1.3.0): Custom's fourteen picks, one of the sixteen C64
+// names each, and Start, which fills them from a prebuilt theme. Saving it
+// makes the board Custom. Not in the page list: reached from CONFIG
+// theme's Colours button, or typed. The role order is theme.h's, and the
+// keys are theme_<role>, theme::roleKey's words.
+constexpr CfgField kColours[] = {
+    { "theme_start",  "Start",    CK_START,  0, 0, 16,
+      "Fills the colours from a theme.",
+      "Start from theme",
+      "Fills the fourteen colours below from a theme. Nothing is kept until F1." },
+    { "theme_title",  "Title",    CK_COLOUR, 0, 0, 8, "Bars over lists, forms and screens.",
+      "Title bars", "The bar over every list, form and screen, and the panel's header." },
+    { "theme_head",   "Heading",  CK_COLOUR, 0, 0, 8, "Headings and column names.",
+      "Headings, columns", "Headings, column names, the room banner and the board's --> marker." },
+    { "theme_rule",   "Rule",     CK_COLOUR, 0, 0, 8, "Rules and frames, under headings.",
+      "Rules and frames", "Rules and frames: quieter than the headings they sit under." },
+    { "theme_body",   "Body",     CK_COLOUR, 0, 0, 8, "Most of the text on every screen.",
+      "Body text", "Most of the text on every screen: descriptions, help, the room's words." },
+    { "theme_dim",    "Dim",      CK_COLOUR, 0, 0, 8, "Notes, dates, footers: quieter.",
+      "Notes and dates", "Notes, dates, the help footer, guests: quieter than body text." },
+    { "theme_value",  "Value",    CK_COLOUR, 0, 0, 8, "Figures, and what a caller types.",
+      "Figures, typing", "The figure being read (SYS, MEM), what a caller types, said text." },
+    { "theme_key",    "Key",      CK_COLOUR, 0, 0, 8, "A key to press: [W], [Q], Main.",
+      "Keys to press", "A key to press: the [W] in HELP, [Q] on a screen, Main in the prompt." },
+    { "theme_action", "Action",   CK_COLOUR, 0, 0, 8, "Commands, node numbers, free lines.",
+      "Commands, nodes", "Command words, node numbers, things to type, free lines on the strip." },
+    { "theme_handle", "Handle",   CK_COLOUR, 0, 0, 8, "A caller's handle, everywhere.",
+      "Handles", "A caller's handle, in every list, in chat and on the screens." },
+    { "theme_ident",  "Name",     CK_COLOUR, 0, 0, 8, "The wordmark and the board's name.",
+      "Board name", "The wordmark, the board's own name, and the name on the big glass." },
+    { "theme_up",     "Up",       CK_COLOUR, 0, 0, 8, "Up, free, done, saved, OK.",
+      "Up, saved, done", "Up, free, done, saved, OK: and nothing else." },
+    { "theme_warn",   "Warn",     CK_COLOUR, 0, 0, 8, "Waiting, held, closed, slow.",
+      "Waiting, closed", "Waiting, held, closed, slow, low heap: caution that is not a failure." },
+    { "theme_risk",   "Risk",     CK_COLOUR, 0, 0, 8, "Errors, refusals, shutting down.",
+      "Errors, refusals", "Errors, refusals, wrong passwords, a board shutting down." },
+    { "theme_busy",   "Busy",     CK_COLOUR, 0, 0, 8, "Pages, rings, joins and leaves.",
+      "Pages, joins, rings", "Somebody wanting you: pages, rings, joins and leaves in the room." },
+    { "theme_show",   "Preview",  CK_ACT,    0, 0, 0,
+      "See these colours, unsaved.",
+      "Preview",
+      "These fourteen colours on one screen, before you save them." },
+};
+static_assert(sizeof(kColours) / sizeof(kColours[0]) == theme::kRoles + 2,
+              "CONFIG colours is Start, a row for every role, and Preview");
+
+// The names the Theme cycle shows, in theme.h's order, and the sixteen
+// colours a role takes (colorByName's words). kStartNames is the five
+// prebuilt themes alone: Custom cannot start from itself.
+constexpr char kThemeNames[] = "\xC2\xB5nleashed|Amber terminal|Green phosphor|C64 blue|Hot Dog Stand|Custom";
+constexpr char kStartNames[] = "\xC2\xB5nleashed|Amber terminal|Green phosphor|C64 blue|Hot Dog Stand";
+constexpr char kColourNames[] =
+    "black|white|red|cyan|purple|green|blue|yellow|orange|brown|ltred|darkgrey|grey|ltgreen|ltblue|ltgrey";
+
+// themeIndex: a theme by the name the cycle shows or the file's word, or
+// theme::kThemes for neither. Plain ASCII types into the cycle's buffer, so
+// both are taken, in any case.
+uint8_t themeIndex(const char* v) {
+    for (uint8_t i = 0; i < theme::kThemes; ++i)
+        if (!strcasecmp(v, theme::name(i)) || !strcasecmp(v, theme::key(i))) return i;
+    if (!strcasecmp(v, "unleashed") || !strcasecmp(v, "\xC2\xB5nleashed")) return 0;
+    return theme::kThemes;
+}
+
+// Every label and note on the core pages against its column, at build time
+// (core/cfgwidth.h). A too-wide one does not compile: the build that would
+// have shipped "Ask router to forwar" stops here instead.
+static_assert(cfgw::fields(kBoard),    "CONFIG board: a label or note wider than its column");
+static_assert(cfgw::fields(kLimits),   "CONFIG limits: a label or note wider than its column");
+static_assert(cfgw::fields(kAccounts), "CONFIG accounts: a label or note wider than its column");
+static_assert(cfgw::fields(kBackup),   "CONFIG backup: a label or note wider than its column");
+static_assert(cfgw::fields(kStaff),    "CONFIG staff: a label or note wider than its column");
+static_assert(cfgw::fields(kNetwork),  "CONFIG network: a label or note wider than its column");
+static_assert(cfgw::fields(kPhotos),   "CONFIG photos: a label or note wider than its column");
+static_assert(cfgw::fields(kTheme),    "CONFIG theme: a label or note wider than its column");
+static_assert(cfgw::fields(kColours),  "CONFIG colours: a label or note wider than its column");
+
 // isWifiKey: one of the two keys that are one setting (see configSave)
 bool isWifiKey(const char* key) {
     return !strcmp(key, "wifi_ssid") || !strcmp(key, "wifi_password");
@@ -1222,6 +1339,8 @@ struct CfgPage {
 
 const CfgPage kPages[] = {
     CFG_PAGE("board",    "BOARD",           "name, clock, LED, landing, silent", kBoard),
+    // 1.3.0, second as the spec has it: the board's look, terminal and glass.
+    CFG_PAGE("theme",    "THEME",           "colours, screens and display",    kTheme),
     CFG_PAGE("limits",   "TIME LIMITS",     "minutes per call and per day",    kLimits),
     CFG_PAGE("accounts", "ACCOUNTS",        "sign-ups and guest calls",        kAccounts),
     CFG_PAGE("backup",   "BACKUP WINDOW",   "port, how long it stays open",    kBackup),
@@ -1236,6 +1355,8 @@ const CfgPage kPages[] = {
     CFG_PAGE("photos",   "PHOTOS",          "SNAPSHOT's default camera",       kPhotos),
 };
 constexpr uint8_t kPageCount = sizeof(kPages) / sizeof(kPages[0]);
+// CONFIG colours: a core page, unlisted, reached from CONFIG theme.
+const CfgPage kColoursPage = CFG_PAGE("colours", "CUSTOM COLOURS", "Custom's colours", kColours);
 
 // ---------------------------------------------------------------------------
 // Composite settings: one key whose value is several values packed with
@@ -1367,6 +1488,9 @@ constexpr CfgPart kLedParts[] = {
     { "Effect", CK_CYCLE, 7, 0, lights::kLedFx },
     { "Colour", CK_CYCLE, 6, 0, lights::kColours },
 };
+
+static_assert(cfgw::parts(kAreaParts) && cfgw::parts(kTopicParts) && cfgw::parts(kInfoParts) &&
+              cfgw::parts(kLedParts), "a composite's part label wider than its column");
 
 // namePart kAllParts: the button shows every part, "sparkle, random",
 // because a pixel has no name and either part alone says half of it.
@@ -1622,6 +1746,18 @@ void cfgLiveValue(const char* key, char* out, size_t n) {
     else if (!strcmp(key, "closed"))                snprintf(out, n, "%s", c.closed ? "yes" : "no");
     else if (!strcmp(key, "cgnat_local"))           snprintf(out, n, "%s", c.cgnatLocal ? "yes" : "no");
     else if (!strcmp(key, "port_map"))              snprintf(out, n, "%s", c.portMap ? "yes" : "no");
+    // CONFIG theme and CONFIG colours (1.3.0)
+    else if (!strcmp(key, "theme"))                 snprintf(out, n, "%s", theme::name(c.theme));
+    else if (!strcmp(key, "theme_start"))
+        snprintf(out, n, "%s", theme::name(c.theme < theme::kCustom ? c.theme : 0));
+    else if (!strcmp(key, "theme_colours"))         snprintf(out, n, "%s", "14 colours, for Custom");
+    else if (!strcmp(key, "theme_preview") || !strcmp(key, "theme_show"))
+        snprintf(out, n, "%s", "see it before saving");
+    else if (!strncmp(key, "theme_", 6)) {
+        for (uint8_t r = 0; r < theme::kRoles; ++r)
+            if (!strcmp(key + 6, theme::roleKey(r)))
+                snprintf(out, n, "%s", colorName(static_cast<Color>(theme::customPick(c.themeCustom, r))));
+    }
     else if (!strcmp(key, "silent_from"))           board::fmtTime(c.silentFrom, out, n);
     else if (!strcmp(key, "silent_until"))          board::fmtTime(c.silentUntil, out, n);
     else if (!strcmp(key, "call_minutes"))          snprintf(out, n, "%u", c.callMinutes);
@@ -1675,6 +1811,15 @@ void cfgLiveValue(const char* key, char* out, size_t n) {
 void cfgInfoValue(const char* key, char* out, size_t n, bool wide) {
     out[0] = '\0';
     if (!strcmp(key, "port_map_state")) portmap::line(out, n, wide);
+    // CONFIG theme's display row (1.3.0). On a board with a screen it is
+    // information, so no parentheses; on a base board the parentheses are
+    // what says "not on this board", on every terminal (spec section 9).
+#ifdef BBS_HAS_LCD
+    if (!strcmp(key, "theme_display")) snprintf(out, n, "%s", "Follow the theme");
+#else
+    if (!strcmp(key, "theme_display"))
+        snprintf(out, n, "%s", wide ? "(ESP32-S3 boards with a screen)" : "(ESP32-S3 with a screen)");
+#endif
 }
 
 // cfgPluginValue: what a plugin is running with, for the keys the file
@@ -1782,6 +1927,7 @@ void cfgSummary(const char* packed, uint8_t namePart, char* out, size_t n) {
 const CfgPage* pageByName(const char* name) {
     if (!strcasecmp(name, "wifi")) name = "network";
     if (!strcasecmp(name, "cameras")) name = "photos";      // its name before 1.2.0's naming
+    if (!strcasecmp(name, "colours") || !strcasecmp(name, "colors")) return &kColoursPage;
     for (uint8_t i = 0; i < kPageCount; ++i)
         if (!strcasecmp(kPages[i].name, name)) return &kPages[i];
     return nullptr;
@@ -2311,6 +2457,35 @@ bool pinTaken(const Term& t, const CfgField& self, long pin, char* msg, size_t n
 // ---------------------------------------------------------------------------
 void cfgChanged(Form& f, uint8_t field, Term& t, Timeline& tl) {
     if (!g_cfgOwner || &g_cfgOwner->form != &f) return;
+    // CONFIG colours (1.3.0): Start refills the fourteen rows from a
+    // prebuilt theme, and a pick that vanishes on a C64's blue says so.
+    if (g_cfgPage == &kColoursPage && !g_subComp && field < g_cfgPage->count) {
+        const CfgField& cf = g_cfgPage->fields[field];
+        if (cf.kind == CK_START) {
+            uint8_t from = themeIndex(g_cfgBuf[field]);
+            if (from >= theme::kCustom) return;
+            uint8_t picks[theme::kPicks];
+            theme::defaultPicks(from, picks);
+            for (uint8_t i = 0; i < g_cfgPage->count && i < Form::kMaxFields; ++i) {
+                if (g_cfgPage->fields[i].kind != CK_COLOUR) continue;
+                const uint8_t r = static_cast<uint8_t>(i - 1);           // Start is row 0
+                snprintf(g_cfgBuf[i], sizeof(g_cfgBuf[0]), "%s",
+                         colorName(static_cast<Color>(theme::customPick(picks, r))));
+                f.redraw(i, t, tl);
+            }
+        } else if (cf.kind == CK_COLOUR) {
+            const bool hard = theme::hardOnBlue(static_cast<uint8_t>(colorByName(g_cfgBuf[field], Color::Grey)));
+            const char* note = hard ? Form::pick(t, "Hard to read on a C64's blue screen.",
+                                                 "Hard to read on a C64's blue screen: fine on black and on ANSI.")
+                                    : Form::pick(t, cf.note, cf.wideNote);
+            // The note the row shows when the focus comes back to it. The
+            // owner is kept const so nothing else here writes through it;
+            // this form is the owner's own (checked above).
+            const_cast<Session*>(g_cfgOwner)->fields[field].note = note;
+            f.status(note, hard ? Color::Warn : Color::Dim, t, tl);
+        }
+        return;
+    }
     if (!g_cfgPage || g_cfgPage->fields != kBoard || g_subComp) return;
     int zone = -1, str = -1;
     for (uint8_t i = 0; i < g_cfgPage->count && i < Form::kMaxFields; ++i) {
@@ -2672,16 +2847,16 @@ void Bbs::configRelease(const Session& s) {
 // ---------------------------------------------------------------------------
 void Bbs::configPages(Session& s) {
     char buf[64], fit[64];
-    // What is left of the row after the name column, cut at a word so a
-    // 40 column screen gets a shorter line rather than a wrapped one. The
+    // What is left of a cell after the name column, cut at a word so a
+    // narrow cell gets a shorter line rather than a wrapped one. The
     // descriptions were written at 80 and "board" and "forums" wrapped on a
     // C64 (found capturing the setup guide's screens, website 0.16.0).
-    auto clip = [&](const char* text, uint8_t col) {
-        size_t room = rowWidth(s) > col ? static_cast<size_t>(rowWidth(s) - col) : 0;
-        size_t len  = strlen(text);
-        if (room >= sizeof(fit)) room = sizeof(fit) - 1;
-        if (len > room) {
-            len = room;
+    auto clip = [&](const char* text, int room) {
+        size_t r   = room > 0 ? static_cast<size_t>(room) : 0;
+        size_t len = strlen(text);
+        if (r >= sizeof(fit)) r = sizeof(fit) - 1;
+        if (len > r) {
+            len = r;
             while (len && text[len] != ' ') --len;       // back to a word break
             while (len && (text[len - 1] == ',' || text[len - 1] == ' ')) --len;
         }
@@ -2689,32 +2864,31 @@ void Bbs::configPages(Session& s) {
         fit[len] = '\0';
         return fit;
     };
-    rowTitle(s, "Settings", "CONFIG page");
-    // One column in, so the names sit under the bar's title the way every
-    // other list's rows do; they started at column 1 under a title at 2.
-    for (uint8_t i = 0; i < kPageCount; ++i) {
-        uint8_t col = 0;
-        snprintf(buf, sizeof(buf), " %-10.10s", kPages[i].name);
+    // The core pages and CONFIG sats (1.2.0, built from the link rather than
+    // kPages: there while the link is compiled in, which it always is). One
+    // column in, so the names sit under the bar's title the way every other
+    // list's rows do.
+    const uint8_t nCore = static_cast<uint8_t>(kPageCount + 1);
+    auto core = [&](uint8_t i, uint8_t& col, int w) {
+        const uint8_t at = col;
+        const bool sats = i >= kPageCount;
+        snprintf(buf, sizeof(buf), " %-10.10s", sats ? "sats" : kPages[i].name);
         rowSeg(s, Color::Yellow, buf, col);
-        rowSeg(s, Color::Grey, clip(kPages[i].what, col), col);
-        rowEnd(s, col);
-    }
-    // CONFIG sats (1.2.0), built from the link rather than kPages: there
-    // while the link is compiled in, which it always is.
-    {
-        uint8_t col = 0;
-        snprintf(buf, sizeof(buf), " %-10.10s", "sats");
-        rowSeg(s, Color::Yellow, buf, col);
-        rowSeg(s, Color::Grey, clip("the sats; CONFIG sat <name> opens one", col), col);
-        rowEnd(s, col);
-    }
-    for (uint8_t i = 0; i < plugins::count(); ++i) {
-        // The camera sats' settings are reached from each one's page
-        // (CONFIG sat <name>, 1.2.0's naming); CONFIG camsat still opens
-        // them, unlisted, like CONFIG cameras and CONFIG wifi. Listed while
-        // it is off, because its page is where it is switched on.
+        rowSeg(s, Color::Grey,
+               clip(sats ? "the sats; CONFIG sat <name> opens one" : kPages[i].what, w - (col - at)), col);
+    };
+    // The plugins. The camera sats' settings are reached from each one's
+    // page (CONFIG sat <name>, 1.2.0's naming); CONFIG camsat still opens
+    // them, unlisted, like CONFIG cameras and CONFIG wifi. Listed while it
+    // is off, because its page is where it is switched on.
+    uint8_t plug[32];
+    uint8_t nPlug = 0;
+    for (uint8_t i = 0; i < plugins::count() && nPlug < sizeof(plug); ++i) {
         if (!strcmp(plugins::at(i)->info.name, "camsat") && plugins::running(i)) continue;
-        uint8_t col = 0;
+        plug[nPlug++] = i;
+    }
+    auto plugin = [&](uint8_t i, uint8_t& col, int w) {
+        const uint8_t at = col;
         // Three states, not two, and the third is the one a sysop most
         // needs: enabled in the file but NOT running means this board
         // cannot run it (a PF_SD plugin with no card is the usual case).
@@ -2731,11 +2905,47 @@ void Bbs::configPages(Session& s) {
         const char mark = run ? ' ' : (on ? '!' : '-');
         snprintf(buf, sizeof(buf), "%c%-10.10s", mark, plugins::at(i)->info.name);
         rowSeg(s, run ? Color::Yellow : Color::DarkGrey, buf, col);
-        snprintf(buf, sizeof(buf), "plugin: %.24s", plugins::at(i)->info.title);
-        rowSeg(s, Color::Grey, clip(buf, col), col);
-        rowEnd(s, col);
+        char what[40];
+        snprintf(what, sizeof(what), "plugin: %.24s", plugins::at(i)->info.title);
+        rowSeg(s, Color::Grey, clip(what, w - (col - at)), col);
+    };
+    rowTitle(s, "Settings", "CONFIG page");
+    // Two columns from 80 (1.3.0, the themes spec's section 7): the core
+    // pages down the left and the plugins down the right, each cell 40 wide,
+    // so the whole list is one screen on a WROOM with every plugin compiled
+    // in. It was 26 rows, past a 24 row terminal, once the theme page joined.
+    // At 40 it stays one column, as it always was.
+    const uint8_t w = rowWidth(s);
+    if (w >= 79) {
+        const uint8_t rows = nCore > nPlug ? nCore : nPlug;
+        char pad[41];
+        for (uint8_t r = 0; r < rows; ++r) {
+            uint8_t col = 0;
+            if (r < nCore) core(r, col, 39);
+            if (r < nPlug) {
+                const uint8_t n = col < 40 ? static_cast<uint8_t>(40 - col) : 0;
+                memset(pad, ' ', n);
+                pad[n] = '\0';
+                if (n) rowSeg(s, Color::Grey, pad, col);
+                plugin(plug[r], col, w - 40);
+            }
+            rowEnd(s, col);
+        }
+    } else {
+        for (uint8_t i = 0; i < nCore; ++i) {
+            uint8_t col = 0;
+            core(i, col, w);
+            rowEnd(s, col);
+        }
+        for (uint8_t k = 0; k < nPlug; ++k) {
+            uint8_t col = 0;
+            plugin(plug[k], col, w);
+            rowEnd(s, col);
+        }
     }
-    rowRule(s);
+    // At 40 the list is one column and every row counts on a 25 row C64:
+    // the key and the footer say where it ends (spec section 7).
+    if (w >= 79) rowRule(s);
     // Only when there is something to explain: a board with everything
     // running should not carry a key to marks nobody can see.
     bool anyOff = false, anyStuck = false;
@@ -3048,6 +3258,20 @@ void Bbs::cmdConfig(Session& s, const char* arg, uint32_t now, uint8_t focus) {
             g_cfgWas[i] = bbsu::hash(buf2);
             continue;
         }
+        // CONFIG theme's and CONFIG colours' rows (1.3.0): the running
+        // theme, which the file's line already is once read (an unknown word
+        // in the file was kept out of it, and the cycle cannot show one).
+        if (coreSec && (f.kind == CK_THEME || f.kind == CK_START || f.kind == CK_COLOUR || f.kind == CK_ACT)) {
+            cfgLiveValue(f.key, buf2, sizeof(g_cfgBuf[0]));
+            if (f.kind == CK_ACT && Form::wide(s.term)) {
+                if (!strcmp(f.key, "theme_colours")) snprintf(buf2, sizeof(g_cfgBuf[0]), "%s",
+                                                              "Title, Heading, Body and 11 more, for Custom");
+                if (!strcmp(f.key, "theme_preview") || !strcmp(f.key, "theme_show"))
+                    snprintf(buf2, sizeof(g_cfgBuf[0]), "%s", "Every colour on one screen, before you save");
+            }
+            g_cfgWas[i] = bbsu::hash(buf2);
+            continue;
+        }
         bool inFile = want[i].found;
         if (page->fields == kNetwork && !wifiInFile && isWifiKey(f.key)) inFile = false;
         if (!inFile) {
@@ -3110,6 +3334,9 @@ void Bbs::configOpenPage(Session& s, uint8_t focus, uint32_t now) {
             if (choices) flags |= FF_CYCLE;
         }
         if (f.kind == CK_ZONE)  { flags |= FF_CYCLE; choices = tzones::kZoneChoices; }
+        if (f.kind == CK_THEME) { flags |= FF_CYCLE; choices = kThemeNames; }
+        if (f.kind == CK_START) { flags |= FF_CYCLE; choices = kStartNames; }
+        if (f.kind == CK_COLOUR){ flags |= FF_CYCLE; choices = kColourNames; }
         // A PS_PAGE button: its text is the plugin's setting() for the key.
         if (f.kind == CK_PAGE)  flags |= FF_ACTION;
         if (f.kind == CK_SAT || f.kind == CK_ACT) flags |= FF_ACTION;
@@ -3141,6 +3368,12 @@ void Bbs::configOpenPage(Session& s, uint8_t focus, uint32_t now) {
         if (!strcmp(f.key, "sysop_password") && syscfg::get().sysopDefault)
             note = Form::pick(s.term, "The published default: change it now.",
                               "These stars are the published default from the install page. Change it now.");
+        // A Custom pick that vanishes on a C64's stock blue screen says so
+        // in place of its meaning (spec section 4): not refused, since the
+        // sysop may know their callers.
+        if (f.kind == CK_COLOUR && theme::hardOnBlue(static_cast<uint8_t>(colorByName(buf2, Color::Grey))))
+            note = Form::pick(s.term, "Hard to read on a C64's blue screen.",
+                              "Hard to read on a C64's blue screen: fine on black and on ANSI.");
         if (note && at < n) s.fields[at].note = note;
     }
     // Titles in capitals on every page. A plugin's page was titled with its
@@ -3230,6 +3463,7 @@ bool Bbs::configSave(Session& s, char* err, size_t errLen) {
         if (f.kind == CK_SUB) continue;                              // its own page writes it
         if (f.kind == CK_PAGE) continue;                             // and its list's rows
         if (f.kind == CK_ZONE) continue;                             // its TZ string is what is kept
+        if (f.kind == CK_START) continue;                            // fills the rows; never kept itself
         if (f.kind == CK_INFO) continue;                             // somebody else owns it
         if (f.kind == CK_SAT || f.kind == CK_ACT) continue;          // buttons (CONFIG sats)
         if (f.kind == CK_PASS && !strcmp(v, kMasked)) continue;      // untouched
@@ -3251,6 +3485,25 @@ bool Bbs::configSave(Session& s, char* err, size_t errLen) {
                 s.form.fail(i, "Not one of the choices", s.term, s.tl);
                 return false;
             }
+        }
+        // The theme (1.3.0): the cycle shows a person's name and the file
+        // keeps the word, so the word is what is written. Plain ASCII types
+        // into the same buffer, so either is taken and anything else refused.
+        if (f.kind == CK_THEME) {
+            uint8_t t = themeIndex(v);
+            if (t >= theme::kThemes) {
+                s.form.fail(i, "Not one of the themes", s.term, s.tl);
+                return false;
+            }
+            pairs[n].key   = f.key;
+            pairs[n].value = theme::key(t);
+            from[n]        = i;
+            ++n;
+            continue;
+        }
+        if (f.kind == CK_COLOUR && static_cast<uint8_t>(colorByName(v, static_cast<Color>(0xFF))) >= 16) {
+            s.form.fail(i, "A colour: black, white ... ltgrey", s.term, s.tl);
+            return false;
         }
         // WPA2's own rule. Caught here, where it can be retyped, rather than
         // by the parser after it is on disk and the reload has refused it.
@@ -3405,6 +3658,19 @@ bool Bbs::configSave(Session& s, char* err, size_t errLen) {
             s.form.ask(row, q, s.term, s.tl);
             return false;
         }
+    }
+    // CONFIG colours (1.3.0): saving Custom's colours makes the board Custom,
+    // changed or not, since a sysop who saves this page is choosing it.
+    if (g_cfgPage == &kColoursPage && syscfg::get().theme != theme::kCustom &&
+        n < sizeof(pairs) / sizeof(pairs[0])) {
+        pairs[n].key   = "theme";
+        pairs[n].value = "custom";
+        from[n]        = 0;
+        ++n;
+    } else if (g_cfgPage == &kColoursPage && n && n < sizeof(pairs) / sizeof(pairs[0])) {
+        bool have = false;
+        for (uint8_t k = 0; k < n; ++k) if (!strcmp(pairs[k].key, "theme")) have = true;
+        if (!have) { pairs[n].key = "theme"; pairs[n].value = "custom"; from[n] = 0; ++n; }
     }
     if (!n) { snprintf(err, errLen, "Nothing changed"); return true; }
 
@@ -3605,6 +3871,133 @@ void Bbs::restartPlugins(uint32_t mask) {
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
+// configThemeButton: CONFIG theme's Colours and Preview, CONFIG colours'
+// Preview (1.3.0).
+//
+// Colours leaves this page for CONFIG colours, as CONFIG sats' Default
+// camera leaves for CONFIG photos: the note on the row says to save first.
+// Preview draws the card in the theme on the form, saved or not, for this
+// caller alone, and a key puts the page back exactly as it was left: the
+// buffers are untouched and the editing claim is still this sysop's.
+// ---------------------------------------------------------------------------
+uint8_t g_previewFocus = 0;              // the row a preview returns to
+
+void Bbs::configThemeButton(Session& s, uint8_t field, uint32_t now) {
+    if (!g_cfgPage || field >= g_cfgPage->count) return;
+    const CfgField& f = g_cfgPage->fields[field];
+    if (!strcmp(f.key, "theme_colours")) {
+        s.form.after(s.term, s.tl);
+        configRelease(s);
+        cmdConfig(s, "colours", now);
+        return;
+    }
+    uint8_t idx = theme::kCustom;
+    uint8_t picks[theme::kPicks];
+    memcpy(picks, syscfg::get().themeCustom, sizeof(picks));
+    if (g_cfgPage == &kColoursPage) {
+        for (uint8_t i = 0; i < g_cfgPage->count && i < Form::kMaxFields; ++i)
+            if (g_cfgPage->fields[i].kind == CK_COLOUR)
+                theme::setPick(picks, static_cast<uint8_t>(i - 1),
+                               static_cast<uint8_t>(colorByName(g_cfgBuf[i], Color::Grey)));
+    } else {
+        for (uint8_t i = 0; i < g_cfgPage->count && i < Form::kMaxFields; ++i)
+            if (g_cfgPage->fields[i].kind == CK_THEME) idx = themeIndex(g_cfgBuf[i]);
+        if (idx >= theme::kThemes) idx = 0;
+    }
+    g_previewFocus = field;
+    s.form.after(s.term, s.tl);
+    themePreview(s, idx, picks);
+}
+
+void Bbs::configPreviewBack(Session& s, uint32_t now) {
+    if (!claims::holds(claims::Res::Config, s.id) || !g_cfgPage) { prompt(s); return; }
+    configOpenPage(s, g_previewFocus, now);
+}
+
+// ---------------------------------------------------------------------------
+// themePreview: one card in a theme, every role on it (spec section 4,
+// "Preview"). Drawn with the theme swapped in for this one synchronous call
+// (theme::Scoped), so nobody else's bytes are ever made in it and nothing
+// is kept: no static RAM. At 80 each row names its roles in a dim column.
+// ---------------------------------------------------------------------------
+void Bbs::themePreview(Session& s, uint8_t idx, const uint8_t* picks) {
+    Term& t = s.term;
+    if (!t.isAnsi() && !t.isPet()) {
+        t.text(s.tl, "Plain ASCII has no colours to preview.");
+        t.nl(s.tl);
+        pauseFor(s, AfterKey::ConfigBack);
+        return;
+    }
+    {
+        theme::Scoped sc(idx, picks);
+        t.reset(s.tl);
+        t.cls(s.tl);                    // painted in the preview's background
+        const bool wide = rowWidth(s) >= 79;
+        char title[40];
+        size_t w = 0;
+        for (const char* p = theme::name(idx); *p && w + 1 < sizeof(title); ++p)
+            title[w++] = static_cast<char>(toupper(static_cast<unsigned char>(*p)));
+        title[w] = '\0';
+        rowBar(s, Color::Title, title, "preview");
+        t.nl(s.tl);
+        // tag: the dim role column at 56, at 80 only
+        auto tag = [&](uint8_t& col, const char* roles) {
+            if (!wide) return;
+            char pad[64];
+            uint8_t k = 0;
+            while (col + k < 56 && k + 1u < sizeof(pad)) pad[k++] = ' ';
+            pad[k] = '\0';
+            rowSeg(s, Color::Dim, pad, col);
+            rowSeg(s, Color::Dim, roles, col);
+        };
+        uint8_t col = 0;
+        rowSeg(s, Color::Head, "Headings and column names", col);
+        tag(col, "head"); rowEnd(s, col); col = 0;
+        rowSeg(s, Color::Body, "Body text is most of what you read.", col);
+        tag(col, "body"); rowEnd(s, col); col = 0;
+        rowSeg(s, Color::Dim, "Notes and dates are quieter: 14:02", col);
+        tag(col, "dim"); rowEnd(s, col); col = 0;
+        rowSeg(s, Color::Body, "A figure, ", col);
+        rowSeg(s, Color::Value, "1,024", col);
+        rowSeg(s, Color::Body, ". What you type: ", col);
+        rowSeg(s, Color::Value, "hi", col);
+        tag(col, "value"); rowEnd(s, col); col = 0;
+        rowSeg(s, Color::Key, "[W]", col);
+        rowSeg(s, Color::Action, "HO          ", col);
+        rowSeg(s, Color::Body, "who is on now", col);
+        tag(col, "key, action"); rowEnd(s, col); col = 0;
+        rowSeg(s, Color::Handle, "Daytona        ", col);
+        rowSeg(s, Color::Ident, "The Rusty Antenna", col);
+        tag(col, "handle, name"); rowEnd(s, col); col = 0;
+        rowSeg(s, Color::Up, "up", col);
+        rowSeg(s, Color::Warn, "  waiting", col);
+        rowSeg(s, Color::Risk, "  refused", col);
+        rowSeg(s, Color::Busy, "  ringing", col);
+        tag(col, "up warn risk busy"); rowEnd(s, col); col = 0;
+        rowSeg(s, Color::Action, "#2", col);
+        rowSeg(s, Color::Dim, ":", col);
+        rowSeg(s, Color::Handle, "Daytona", col);
+        rowSeg(s, Color::Dim, ")", col);
+        rowSeg(s, Color::Value, " anyone on tonight?", col);
+        tag(col, "chat: action dim handle"); rowEnd(s, col); col = 0;
+        rowSeg(s, Color::Busy, "*** Rusty joined", col);
+        tag(col, "chat: busy"); rowEnd(s, col); col = 0;
+        rowRule(s);
+        rowSeg(s, Color::Dim, wide ? "Not saved. Any key goes back to the page." : "Not saved. Any key goes back.", col);
+        rowEnd(s, col); col = 0;
+#ifndef BBS_HAS_LCD
+        // The one place a sysop who has just chosen a theme reads it, once a
+        // preview (spec section 9): words, not a pitch.
+        rowSeg(s, Color::Dim, wide ? "An ESP32-S3 board with a screen shows these too."
+                                   : "An ESP32-S3 with a screen shows these.", col);
+        rowEnd(s, col);
+#endif
+        t.color(s.tl, Color::Body);
+    }
+    pauseFor(s, AfterKey::ConfigBack);
+}
+
+// ---------------------------------------------------------------------------
 // configSubOpen: a button was pressed. Unpack the row into its parts and
 // open them as a form. The parent page's buffers are left exactly as they
 // are, so anything typed on it before the button was pressed survives.
@@ -3615,6 +4008,7 @@ void Bbs::configSubOpen(Session& s, uint8_t field, uint32_t now) {
     if (field >= g_cfgPage->count || field >= Form::kMaxFields) return;
     const CfgField& f = g_cfgPage->fields[field];
     if (f.kind == CK_PAGE) { configListOpen(s, field, now); return; }
+    if (f.kind == CK_ACT && !g_cfgSection[0]) { configThemeButton(s, field, now); return; }
     const CfgComposite* comp = compositeFor(g_cfgSection, f.key);
     if (f.kind != CK_SUB || !comp) return;
 
