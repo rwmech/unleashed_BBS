@@ -3592,6 +3592,17 @@ Access Bbs::staffPassword(Session& s, const char* pw, uint32_t now, bool* banned
                   nodeName(s).t, cline::kindName(s.line->kind));
         return Access::None;
     }
+    // A stream line that has had its wrong tries this window (1.3.0): no
+    // staff on it, right password or not, until the window is out.
+    if (s.line && s.line->staffFails >= BBS_BAN_TRIES) {
+        if (plat::since(now, s.line->staffAt) < BBS_BAN_WINDOW_MS) {
+            plat::log("bbs: node %s staff refused on the %s line (wrong passwords this window)",
+                      nodeName(s).t, cline::kindName(s.line->kind));
+            if (banned) *banned = true;
+            return Access::None;
+        }
+        s.line->staffFails = 0;
+    }
     Access lv = syscfg::passwordLevel(pw);
     // The published default is honoured from the board's own network only.
     // From anywhere else it is a wrong password, ban count and all, because
@@ -3605,6 +3616,7 @@ Access Bbs::staffPassword(Session& s, const char* pw, uint32_t now, bool* banned
     }
     if (lv != Access::None) {
         bans_.clear(s.ipAddr);
+        if (s.line) s.line->staffFails = 0;
         return lv;
     }
     if (!count) {                                    // typed ahead: said, not counted
@@ -3613,6 +3625,19 @@ Access Bbs::staffPassword(Session& s, const char* pw, uint32_t now, bool* banned
         return Access::None;
     }
     plat::log("bbs: node %s staff password failed from %s", nodeName(s).t, s.ip);
+    if (s.line) {
+        // The ban list keys on an address, and a stream line has none: the
+        // same count, kept on the line.
+        cline::Line& l = *s.line;
+        if (!l.staffFails || plat::since(now, l.staffAt) >= BBS_BAN_WINDOW_MS) { l.staffFails = 0; l.staffAt = now; }
+        if (++l.staffFails >= BBS_BAN_TRIES) {
+            l.staffAt = now;                         // locked a whole window from here
+            plat::log("bbs: %s line: no staff for %u min (sysop password)", cline::kindName(l.kind),
+                      static_cast<unsigned>(BBS_BAN_WINDOW_MS / 60000u));
+            if (banned) *banned = true;
+        }
+        return Access::None;
+    }
     if (bans_.fail(s.ipAddr, now)) {
         plat::log("bbs: %s banned for %u min (sysop password)", s.ip,
                   static_cast<unsigned>(BBS_BAN_MS / 60000u));

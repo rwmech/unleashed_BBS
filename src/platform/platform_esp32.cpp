@@ -822,6 +822,8 @@ bool sdList(const char* rel, SdListFn fn, void* ctx) {
 namespace {
 bool     g_serialOpen[kSerialPorts] = {};
 uint32_t g_framing[kSerialPorts]    = {};
+int8_t   g_flowPin[kSerialPorts][2] = { { -1, -1 }, { -1, -1 }, { -1, -1 } };   // RTS, CTS
+int      g_ctlOut = -1;                  // the DTR pin serialCtlOut has set up
 
 uart_word_length_t wordLen(uint8_t bits) {
     switch (bits) {
@@ -869,6 +871,8 @@ bool serialOpen(uint8_t port, int rxPin, int txPin, uint32_t baud, uint8_t bits,
     }
     g_serialOpen[port] = true;
     g_framing[port]    = 0;
+    g_flowPin[port][0] = static_cast<int8_t>(flow ? rtsPin : -1);
+    g_flowPin[port][1] = static_cast<int8_t>(flow ? ctsPin : -1);
     return true;
 }
 
@@ -876,6 +880,13 @@ void serialClose(uint8_t port) {
     if (port >= kSerialPorts || !g_serialOpen[port]) return;
     uart_driver_delete(static_cast<uart_port_t>(port));
     g_serialOpen[port] = false;
+    // The flow pins go back to plain GPIOs: the matrix keeps them on the
+    // UART otherwise, and a later open without flow control would leave
+    // them there (uart_set_pin's UART_PIN_NO_CHANGE).
+    for (int8_t& p : g_flowPin[port]) {
+        if (p >= 0) gpio_reset_pin(static_cast<gpio_num_t>(p));
+        p = -1;
+    }
 }
 
 bool serialIsOpen(uint8_t port) { return port < kSerialPorts && g_serialOpen[port]; }
@@ -912,6 +923,7 @@ uint32_t serialFramingErrors(uint8_t port) { return port < kSerialPorts ? g_fram
 
 void serialCtlIn(int pin) {
     if (pin < 0 || !GPIO_IS_VALID_GPIO(pin)) return;
+    if (g_ctlOut == pin) g_ctlOut = -1;              // an input now: set it up again to drive it
     gpio_config_t c = {};
     c.pin_bit_mask = 1ULL << pin;
     c.mode         = GPIO_MODE_INPUT;
@@ -924,17 +936,24 @@ bool serialCtlRead(int pin) {
     return gpio_get_level(static_cast<gpio_num_t>(pin)) != 0;
 }
 
+// Set up once a pin, then only its level: gpio_config logs a line every
+// time, and a DTR that changes at every hang-up would fill the console.
 void serialCtlOut(int pin, bool high) {
     if (pin < 0 || !GPIO_IS_VALID_OUTPUT_GPIO(pin)) return;
-    gpio_config_t c = {};
-    c.pin_bit_mask = 1ULL << pin;
-    c.mode         = GPIO_MODE_OUTPUT;
-    gpio_config(&c);
+    if (g_ctlOut != pin) {
+        gpio_set_level(static_cast<gpio_num_t>(pin), high ? 1 : 0);   // the level first, no glitch
+        gpio_config_t c = {};
+        c.pin_bit_mask = 1ULL << pin;
+        c.mode         = GPIO_MODE_OUTPUT;
+        gpio_config(&c);
+        g_ctlOut = pin;
+    }
     gpio_set_level(static_cast<gpio_num_t>(pin), high ? 1 : 0);
 }
 
 void serialCtlEnd(int pin) {
     if (pin < 0 || !GPIO_IS_VALID_GPIO(pin)) return;
+    if (g_ctlOut == pin) g_ctlOut = -1;
     gpio_reset_pin(static_cast<gpio_num_t>(pin));
 }
 

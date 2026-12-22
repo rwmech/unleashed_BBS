@@ -62,10 +62,13 @@ void Bbs::lineReserve(uint8_t node, bool on) {
 // stream line keeps; a stream line takes any free one (DROP from a sysop
 // on the serial line).
 // ---------------------------------------------------------------------------
-Session* Bbs::freeNode(bool stream) {
+Session* Bbs::freeNode(const cline::Line* stream) {
+    if (stream) {
+        for (auto& s : nodes_) if (s.st == SState::Free && (stream->nodes & (1u << s.id))) return &s;
+    }
     for (auto& s : nodes_) {
         if (s.st != SState::Free) continue;
-        if (!stream && (reserved_ & (1u << s.id))) continue;
+        if (reserved_ & (1u << s.id)) continue;
         return &s;
     }
     return nullptr;
@@ -113,8 +116,9 @@ Session* Bbs::lineOpen(cline::Line& l, uint16_t nodes, uint32_t now, const char*
     snprintf(name, sizeof(name), "%s", l.name[0] ? l.name : cline::kindName(l.kind));
     openSession(*slot, -1, name, 0, Role::Caller, now);
     slot->line = &l;
-    l.drop = nullptr;
-    l.node = slot->id;
+    l.drop  = nullptr;
+    l.nodes = nodes;
+    l.node  = slot->id;
     l.call = slot->call;
     // F_ASCII: the login starts on the next pass, with no probe sent.
     if (l.flags & cline::F_ASCII) slot->det.preset(TermType::Ascii, Charset::Ascii, l.cols, l.rows);
@@ -181,6 +185,22 @@ void Bbs::lineClose(cline::Line& l, const char* why, uint32_t now) {
     if (!s) return;
     s->line = nullptr;
     closeSession(*s, why && *why ? why : "remote", now);
+}
+
+// lineDrop: the producer's l.drop, at the core's pass. lineClose, then
+// ended(), because the producer asked from somewhere it could not end the
+// call itself (a stop()), and may be stopped by now: it still has to learn
+// the call is over to let its pins and its modem go.
+void Bbs::lineDrop(cline::Line& l, uint32_t now) {
+    const char* why = l.drop;
+    lineClose(l, why, now);
+    if (l.ops && l.ops->ended) l.ops->ended(l, why);
+}
+
+void Bbs::lineHangup(cline::Line& l, const char* msg, uint32_t now) {
+    Session* s = lineSession(l);
+    if (!s || s->st == SState::Closing) return;
+    hangup(*s, msg && *msg ? msg : "HANGUP", now);
 }
 
 // ---------------------------------------------------------------------------

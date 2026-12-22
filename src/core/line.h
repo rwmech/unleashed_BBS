@@ -55,12 +55,19 @@
  *    lineClose(l, why, now)    the far end went (carrier dropped, DISC, N2
  *                              exceeded, idle): the session ends at once.
  *                              Ops::ended is NOT called for this one.
- *    l.drop = why              the same, at the core's next pass rather than
- *                              now: safe from anywhere, a callback or a
- *                              plugin's stop() included. Setting it back to
- *                              null before that pass takes it back (a
- *                              plugin restarted by a CONFIG save keeps its
- *                              caller: stop sets it, start clears it).
+ *    lineHangup(l, msg, now)   the board ends the call, as an idle telnet
+ *                              caller's is ended: msg on the screen, the
+ *                              send-off, then Ops::ended. For a limit the
+ *                              producer keeps (the serial line's idle one).
+ *    l.drop = why              end the call at the core's next pass: safe
+ *                              from anywhere, a callback or a plugin's
+ *                              stop() included. Setting it back to null
+ *                              before that pass takes it back (a plugin
+ *                              restarted by a CONFIG save keeps its caller:
+ *                              stop sets it, start clears it). Unlike
+ *                              lineClose, Ops::ended IS called, so a
+ *                              producer stopped meanwhile still learns the
+ *                              call is over and can let its pins go.
  *    Ops::ended(l, why)        the board ended the call (logoff, KICK, time
  *                              up, a restore). Everything for the caller has
  *                              already been offered through write: send what
@@ -77,7 +84,10 @@
  *  and LAST for staff, the caller log, the console). ipAddr is 0, so the ban
  *  list never holds a stream line; F_LOCAL is what decides "on the board's
  *  own network" for the published default password, the setup offer and the
- *  sysop node, and F_NOSTAFF refuses staff outright.
+ *  sysop node, and F_NOSTAFF refuses staff outright. Since a line has no
+ *  address to ban, wrong staff passwords are counted on the Line itself:
+ *  BBS_BAN_TRIES in a window hangs the call up and refuses staff on that
+ *  line for the rest of the window, whatever is typed.
  *
  * Libraries:    none
  * Targets:      ESP32 / ESP32-S3 (ESP-IDF 5.3.1) and the Linux host build
@@ -153,9 +163,16 @@ struct Line {
 
     // The core's. Set by lineOpen, cleared when the session ends. A producer
     // may read them: node is the caller node (0 once a sysop elevates over
-    // it), 0xFF while no session is open; call is Session::call.
+    // it), 0xFF while no session is open; call is Session::call; nodes the
+    // mask it was opened with, which DROP goes back into.
     uint8_t    node  = 0xFF;
     uint32_t   call  = 0;
+    uint16_t   nodes = 0;
+    // The core's too, and kept across calls: wrong staff passwords on this
+    // line, the window they began (the ban list's rule, BBS_BAN_TRIES in
+    // BBS_BAN_WINDOW_MS), since the ban list keys on an address.
+    uint8_t    staffFails = 0;
+    uint32_t   staffAt    = 0;
 
     bool open() const { return node != 0xFF; }
 };

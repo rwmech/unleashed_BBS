@@ -512,6 +512,14 @@ public:
     size_t   linePush(cline::Line& l, const uint8_t* d, size_t n, uint32_t now);
     // lineClose: the far end went; the session ends now, without ended().
     void     lineClose(cline::Line& l, const char* why, uint32_t now);
+    // lineHangup: the board ends the call, with msg and the send-off, as an
+    // idle hangup does; ended() follows once it has gone out.
+    void     lineHangup(cline::Line& l, const char* msg, uint32_t now);
+    // unlimited: this call is not on the clock, either because of the
+    // caller's rank or because a sysop said so for tonight. Public (1.3.0)
+    // so a producer keeping its own idle limit spares whom the core spares.
+    // Defined in bbs.cpp: can() lives in bbs_util.h, which includes this.
+    bool unlimited(const Session& s) const;
     // lineSession: the session a Line is on, or null.
     Session* lineSession(const cline::Line& l);
     // live: still connected, by a socket, SSH's link or a stream line.
@@ -602,8 +610,8 @@ public:
     // answering somebody who wants to know whether to start something, so
     // rounding up is right: 30 seconds left is "1 minute", never "0".
     //
-    // Public because secondsLeft and unlimited are not, and a plugin has no
-    // business reaching for either: this is the question they actually have.
+    // Public because secondsLeft is not, and a plugin has no
+    // business reaching for it: this is the question they actually have.
     int32_t minutesLeft(const Session& s, uint32_t now) const;
     // callSecondsLeft: the same in seconds, -1 for no limit (1.2.0). For a
     // plugin that must act before the core hangs up at 0: the doors plugin
@@ -742,9 +750,12 @@ private:
     bool checkRadioFields(Session& s);
     static void copyRadio(const Session& s, UserRec& to);
     bool rfThirdParty_ = true;       // the ham plugin's third-party switch
+    // lineDrop: l.drop at the core's pass, ended() included (line.h).
+    void lineDrop(cline::Line& l, uint32_t now);
     // freeNode: a free caller node for a telnet or SSH caller, skipping the
-    // nodes stream lines keep (reserved_); any free node for a stream line.
-    Session* freeNode(bool stream);
+    // nodes stream lines keep (reserved_); for a stream line (DROP from a
+    // sysop on it), one of the nodes it was opened on first.
+    Session* freeNode(const cline::Line* stream = nullptr);
     uint16_t reserved_ = 0;          // bit n: node n is a stream line's
 #if BBS_HAS_SSH
     // SSH (1.1.2): the settle's sniff, the handoff, the link's input, the
@@ -1095,10 +1106,6 @@ private:
     void cmdSnoop(Session& s, const char* arg);
     void stopSnoop(Session& s, const char* why);
 
-    // unlimited: this call is not on the clock, either because of the
-    // caller's rank or because a sysop said so for tonight. Defined in
-    // bbs.cpp: can() lives in bbs_util.h, which includes this header.
-    bool unlimited(const Session& s) const;
     void cmdUnban(Session& s, const char* arg);
     void cmdDrop(Session& s, uint32_t now);
     // PORTMAP (1.2.2): what the router was asked and what it did, and NOW

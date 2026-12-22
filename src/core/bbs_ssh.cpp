@@ -273,7 +273,7 @@ void Bbs::acceptSsh(uint32_t now) {
         Session* slot = nullptr;
         Role role = Role::Caller;
         if (!backup_.restoring()) {
-            slot = freeNode(false);          // past the nodes stream lines keep (1.3.0)
+            slot = freeNode();          // past the nodes stream lines keep (1.3.0)
         }
         const bool budget = !slot && busy_.st == SState::Free && !busyFits();
         if (!slot && busy_.st == SState::Free && !budget) { slot = &busy_; role = Role::Busy; }
