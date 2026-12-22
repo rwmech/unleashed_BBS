@@ -218,6 +218,158 @@ int main() {
         check("and it is still not banned", !b.banned(addr(50), t));
     }
 
+    // ---- 1.3.0: bans keep when they STARTED --------------------------------
+    //
+    // **The catch.** Nothing else connects and nothing sweeps: the board
+    // simply sits there. Up to 1.2.2 `until` was a deadline read as a signed
+    // difference, so 24.86 days later the expired ban read as live again (and
+    // BANS said 35,791 minutes left). This block fails on the parent at the
+    // first check; it compiles there, since it asks only fail() and banned().
+    {
+        BanList b;
+        const uint32_t t = 1000;
+        ban(b, addr(0), t);
+        const uint32_t ages = t + BBS_BAN_MS + 1 + 0x80000000u;   // 24.86 days on
+        check("a ban nobody asked about stays gone 24.86 days on", !b.banned(addr(0), ages));
+        check("so its slot can be banned afresh", ban(b, addr(0), ages) && b.banned(addr(0), ages));
+    }
+    // A stamp ahead of now (a stamp from plat::millis() mid-pass) is a ban
+    // that has just started, not one 49 days old. Coverage.
+    {
+        BanList b;
+        ban(b, addr(0), 5000);
+        check("a ban stamped just ahead of now is live", b.banned(addr(0), 4990));
+        BanList::Entry e;
+        check("and BANS sees it", b.at(0, 4990, e));
+        check("with its full 15 minutes", BanList::minutesLeft(e, 4990) == BBS_BAN_MS / 60000u);
+    }
+    // BANS's minutes left, from plat::since. Coverage.
+    {
+        BanList b;
+        ban(b, addr(0), 1000);
+        BanList::Entry e;
+        b.at(0, 1000 + 60000u, e);
+        check("one minute in, 14 left", BanList::minutesLeft(e, 1000 + 60000u) == 14);
+        b.at(0, 1000 + BBS_BAN_MS - 1, e);
+        check("a millisecond from the end, 1 left", BanList::minutesLeft(e, 1000 + BBS_BAN_MS - 1) == 1);
+    }
+    // The 49.7-day wrap is the one thing a start stamp cannot survive on its
+    // own; tick() retires the entry long before. Coverage: without the tick
+    // this block would read the ban as live again.
+    {
+        BanList b;
+        const uint32_t t = 1000;
+        ban(b, addr(0), t);
+        b.tick(t + BBS_BAN_MS + 1000);
+        check("tick retires a ban that has run out",
+              !b.banned(addr(0), t + 5u));        // the clock all the way round
+    }
+
+    // ---- 1.3.0: the spill counter (the staff password cannot be exhausted) -
+    {
+        BanList b;
+        const uint32_t t = 1000;
+        for (int i = 0; i < BBS_BAN_SLOTS; ++i) ban(b, addr(i), t);
+        check("with the table full nothing is held yet", !b.staffHeld(t));
+        BanList::Fail f1 = b.staffFail(addr(40), t, false);
+        BanList::Fail f2 = b.staffFail(addr(41), t, false);
+        check("a ninth and tenth address are counted, board-wide",
+              f1 == BanList::Fail::Counted && f2 == BanList::Fail::Counted);
+        check("local is never spilled", b.staffFail(addr(42), t, true) == BanList::Fail::Refused);
+        check("and has not counted toward the hold", !b.staffHeld(t));
+        check("the third from outside trips the hold",
+              b.staffFail(addr(43), t, false) == BanList::Fail::Held);
+        check("which is running", b.staffHeld(t) && b.heldMinutes(t) == BBS_BAN_MS / 60000u);
+        bool every = true;
+        for (int i = 0; i < BBS_BAN_SLOTS; ++i) every = b.banned(addr(i), t) && every;
+        check("and no live ban was touched to make room for it", every);
+        check("a further one while held is Held, not a fresh count",
+              b.staffFail(addr(44), t + 1000, false) == BanList::Fail::Held);
+        check("a right password elsewhere (clear) does not lift the hold",
+              !b.clear(addr(90)) && b.staffHeld(t + 2000));
+        check("UNBAN of a real ban does not lift it either", b.clear(addr(0)) && b.staffHeld(t + 2000));
+        check("the hold runs out after its window", !b.staffHeld(t + BBS_BAN_MS));
+        b.tick(t + BBS_BAN_MS);
+        check("and after it the count starts again from nothing",
+              b.staffFail(addr(45), t + BBS_BAN_MS + 1, false) != BanList::Fail::Held);
+    }
+    // A wrong staff password with room in the table is per address, exactly
+    // as before: the spill counter is the fallback, never the first resort.
+    {
+        BanList b;
+        const uint32_t t = 1000;
+        bool counted = true;
+        for (int i = 0; i < BBS_BAN_TRIES - 1; ++i)
+            counted = (b.staffFail(addr(1), t, false) == BanList::Fail::Counted) && counted;
+        check("with room, a staff failure counts per address", counted);
+        check("and the third bans that address", b.staffFail(addr(1), t, false) == BanList::Fail::Banned);
+        check("without holding anybody else", !b.staffHeld(t));
+    }
+    // The spill window: three wrong ones spread past BBS_BAN_WINDOW_MS do
+    // not trip it, as three from one address over that long would not ban.
+    {
+        BanList b;
+        const uint32_t t = 1000;
+        for (int i = 0; i < BBS_BAN_SLOTS; ++i) ban(b, addr(i), t);
+        b.staffFail(addr(40), t, false);
+        b.staffFail(addr(41), t, false);
+        const uint32_t later = t + BBS_BAN_WINDOW_MS + 1;
+        for (int i = 0; i < BBS_BAN_SLOTS; ++i) ban(b, addr(i), later);   // the table full again
+        check("the spill count forgets a window that ran out",
+              b.staffFail(addr(42), later, false) == BanList::Fail::Counted && !b.staffHeld(later));
+    }
+
+    // ---- 1.3.0: a slot still counting is never taken over (code review) ---
+    //
+    // **The catch, compiled against the parent's BanList too.** Nine
+    // addresses taking turns, one wrong password each a round: up to 1.2.2
+    // a new address took over the stalest entry still COUNTING, so its count
+    // was thrown away, nobody ever reached three, and nothing was ever
+    // banned. Unlimited guesses with nine addresses. Now a live window is
+    // occupied, the ninth address is not recorded, and the eight are banned
+    // on their third round.
+    {
+        BanList b;
+        const uint32_t t = 1000;
+        for (int round = 0; round < BBS_BAN_TRIES; ++round)
+            for (int i = 0; i <= BBS_BAN_SLOTS; ++i) b.fail(addr(i), t + round * 10u + i);
+        bool every = true;
+        for (int i = 0; i < BBS_BAN_SLOTS; ++i) every = b.banned(addr(i), t + 100) && every;
+        check("nine addresses taking turns: the eight with slots are all banned", every);
+    }
+    // And the same rota against staff passwords spills the ninth's guesses
+    // into the board-wide count, so the hold trips. Coverage of the new API.
+    {
+        BanList b;
+        const uint32_t t = 1000;
+        for (int round = 0; round < BBS_BAN_TRIES; ++round)
+            for (int i = 0; i <= BBS_BAN_SLOTS; ++i) b.staffFail(addr(i), t + round * 10u + i, false);
+        check("and on staff passwords the ninth's guesses trip the hold", b.staffHeld(t + 100));
+    }
+    // A slot whose window HAS run out is still reused: the common path.
+    {
+        BanList b;
+        const uint32_t t = 1000;
+        for (int i = 0; i < BBS_BAN_SLOTS; ++i) b.fail(addr(i), t);
+        const uint32_t later = t + BBS_BAN_WINDOW_MS + 1;
+        check("a slot whose window ran out is taken by a new address",
+              ban(b, addr(77), later) && b.banned(addr(77), later));
+    }
+
+    // ---- 1.3.0: the account lockout has the same start stamp ---------------
+    //
+    // **A catch**, compiled against the parent's LoginGuard too: a handle
+    // locked and never tried again read as locked again 24.86 days later.
+    {
+        LoginGuard g;
+        const uint32_t t = 1000;
+        bool locked = false;
+        for (int i = 0; i < BBS_LOCK_FAILS; ++i) locked = g.fail("Quinn", t);
+        check("five wrong passwords lock a handle", locked && g.locked("Quinn", t));
+        check("and the lock is gone 24.86 days on",
+              !g.locked("Quinn", t + BBS_LOCK_MS + 1 + 0x80000000u));
+    }
+
     printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

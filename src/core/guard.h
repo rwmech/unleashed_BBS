@@ -56,31 +56,62 @@ public:
         // tried in this window. In the padding after fails: no bytes.
         uint8_t  ahead     = 0;
         uint32_t firstFail = 0;
-        uint32_t until     = 0;     // 0 = not banned
+        // bannedAt (1.3.0): when the ban STARTED, 0 = not banned. It was
+        // `until`, a deadline read as a signed difference, which came back
+        // as a ban after 24.86 days for any entry nobody retired. A start
+        // stamp asked through plat::since is monotonic over the ban's whole
+        // life, and tick() retires it within a second of running out, so
+        // nothing old is left standing for the clock to wrap onto.
+        uint32_t bannedAt  = 0;
     };
 
     // banned: true while an active ban covers ip
     bool banned(uint32_t ip, uint32_t now);
 
-    // fail: count a wrong password. True if this failure started a ban.
-    // False when the table is full of running bans, where the failure is
-    // not recorded at all rather than taking a live ban's slot: eight real
-    // bans are worth more than trading one of them for a ninth (1.2.2, see
-    // slotFor).
-    //
-    // **What false costs, said plainly rather than glossed:** `cmdBye` logs
-    // the caller off either way and an SSH connection is closing anyway, but
-    // the login's own sysop question (Bbs::onSysopPassword) hangs up only on
-    // a started ban, so while the table is full a wrong typed answer there
-    // is answered and not hung up. Nobody becomes staff by it, and nothing
-    // partial is recorded. The open question Rob has is whether this should
-    // instead return true the way LoginGuard::fail does twenty lines below
-    // on the same question ("treat as locked: hang this call up"), which
-    // would make two existing log lines say "banned" about a ban that was
-    // never recorded.
+    // fail: count a wrong password against ip alone. True if this failure
+    // started a ban. False when the table is full of running bans, where the
+    // failure is not recorded at all rather than taking a live ban's slot:
+    // eight real bans are worth more than trading one of them for a ninth
+    // (1.2.2, see slotFor). This is the SSH account-login strike; a wrong
+    // STAFF password goes through staffFail, which cannot be exhausted.
     bool fail(uint32_t ip, uint32_t now);
 
+    // staffFail (1.3.0): a wrong staff password. Counted per address as
+    // fail() does, and when the table has no slot for the address (every
+    // slot a running ban) it is counted in ONE board-wide spill counter
+    // instead, so filling the table no longer switches the counting off.
+    // `local` (the board's own network) is never spilled: a LAN caller is
+    // counted per address when there is room and not at all when there is
+    // not, as before, and can never trip or be stopped by the hold.
+    //
+    //   Counted  wrong, recorded, nothing started
+    //   Banned   this address's own ban started
+    //   Held     the spill counter tripped: staff elevation from outside the
+    //            board's network is held for BBS_BAN_MS (staffHeld)
+    //   Refused  local, and the table had no room: not recorded, and the
+    //            caller treats it as Banned (hangs the call up), so a guess
+    //            from the board's own network costs a whole login at least
+    enum class Fail : uint8_t { Counted, Banned, Held, Refused };
+    Fail staffFail(uint32_t ip, uint32_t now, bool local);
+
+    // staffHeld (1.3.0): the spill counter tripped and its hold is running.
+    // **What that does, said plainly because it is the price of the design:**
+    // every staff password from outside the board's network is refused
+    // WITHOUT being compared, for BBS_BAN_MS from the trip, whoever types it,
+    // the real sysop included. Callers still connect, log in and use the
+    // board; the board's own network still elevates; nothing is lifted. An
+    // attacker can renew the hold (three more wrong ones after it ends) but
+    // cannot raise the guess rate: at most BBS_BAN_TRIES checked guesses per
+    // slot a window (a slot is only reused once its window has run out),
+    // plus BBS_BAN_TRIES a window board-wide, however many addresses they
+    // have. From outside the board's network, that is: see Refused for the
+    // board's own. heldMinutes: what is left, rounded up.
+    bool staffHeld(uint32_t now) const;
+    uint32_t heldMinutes(uint32_t now) const;
+
     // clear: forget ip (correct password or UNBAN). False if not listed.
+    // Never touches the spill counter or its hold: a right password from one
+    // address says nothing about the guesses from the others.
     bool clear(uint32_t ip);
 
     // aheadTake: may a line typed ahead of the login's "Sysop password:"
@@ -96,11 +127,21 @@ public:
     // at: entry i if it is an active ban (for BANS)
     bool at(uint8_t i, uint32_t now, Entry& out) const;
 
+    // minutesLeft: what is left of e's ban, rounded up (BANS, DASH, SYS).
+    static uint32_t minutesLeft(const Entry& e, uint32_t now);
+
     // full: every slot holds a running ban, so the next address to earn one
     // will not get it (1.2.2). BANS says so in its title, since a sysop
     // looking at eight bans and wondering why a ninth address keeps getting
     // in deserves the answer on their own screen, not only on the console.
     bool full(uint32_t now) const;
+
+    // tick (1.3.0): retire every ban, window and hold that has run out. From
+    // the BBS loop's once-a-second pass, the one clock on this table that is
+    // guaranteed to run: banned() also sweeps, but only when somebody
+    // connects, and a board nobody calls for 49.7 days would otherwise keep
+    // a start stamp long enough for the millisecond clock to come round to it.
+    void tick(uint32_t now);
 
 private:
     // slotFor: the address's entry, made if need be. **Null when every slot
@@ -110,8 +151,15 @@ private:
     // entry when that same address is asked about again, so without it a
     // table of dead bans would read as full.
     Entry* slotFor(uint32_t ip, uint32_t now);
+    // count: one failure in ip's own entry. 0 counted, 1 banned, -1 no slot.
+    int count(uint32_t ip, uint32_t now);
     Entry slots_[BBS_BAN_SLOTS];
     uint32_t fullSaid_ = 0;      // when the console was last told the table is full
+    // The spill counter (1.3.0): failures from addresses the full table had
+    // no slot for, all in one count, and when its hold started (0 = none).
+    uint8_t  spillFails_ = 0;
+    uint32_t spillFirst_ = 0;
+    uint32_t spillHeldAt_ = 0;
 };
 
 class LoginGuard {
@@ -125,12 +173,19 @@ public:
     // clear: a correct password forgets earlier failures
     void clear(const char* handle);
 
+    // tick (1.3.0): retire every lock and window that has run out, for the
+    // same reason as BanList::tick.
+    void tick(uint32_t now);
+
 private:
     struct Entry {
         char     handle[BBS_USER_MAX + 1] = {};
         uint8_t  fails     = 0;
         uint32_t firstFail = 0;
-        uint32_t until     = 0;     // 0 = not locked
+        // lockedAt (1.3.0): when the lock started, 0 = not locked. It was a
+        // signed deadline with the same 24.86-day return as the ban's: a
+        // handle nobody tried again was locked for another 24.86 days.
+        uint32_t lockedAt  = 0;
     };
     Entry slots_[BBS_LOCK_SLOTS];
 };

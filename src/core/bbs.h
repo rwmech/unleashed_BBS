@@ -441,7 +441,9 @@ public:
     // (a running total that wraps every 71 minutes of work; take a
     // difference), and the longest pass since the last call, which it
     // resets: the panel's load line (1.2.1, internal/tty-ux-panel-load-line-
-    // 2026-10-01.md).
+    // 2026-10-01.md). **The loop task's only, and one reader only:** it
+    // clears the peak, so a second caller (or one on the runner, which is
+    // not even the same task) would take the passes the panel never sees.
     void takeLoad(uint32_t& workUs, uint32_t& peakUs) {
         workUs = loadWorkUs_;
         peakUs = loadPeakUs_;
@@ -1088,6 +1090,14 @@ private:
     // but never counted, because it was not typed as an answer.
     Access staffPassword(Session& s, const char* pw, uint32_t now, bool* banned,
                          bool count = true);
+    void sayHeld(Session& s, uint32_t now);
+    // staffHeld: the board-wide hold on remote staff passwords covers this
+    // caller. Not the board's own network, and not a stream line: that hold
+    // is for addresses the ban table had no room for, and a line has no
+    // address and keeps its own count (Line::staffFails).
+    bool staffHeld(const Session& s, uint32_t now) const {
+        return !s.line && !localCaller(s) && bans_.staffHeld(now);
+    }
     void fxNext(Session& s);
 
     // -- sysop (bbs_sysop.cpp) -----------------------------------------------
@@ -1151,6 +1161,11 @@ private:
     // presenceChanged: tell the plugins the public picture moved
     void presenceChanged(Session& s);
     void cmdLurk(Session& s);
+    // seenChanged (1.3.0): after SHOW, HIDE or LURK, the arrival or leave
+    // notice a real login or logoff posts, when `was` (shown before) moved.
+    void seenChanged(Session& s, bool was);
+    static void arrivalText(const Session& s, char* out, size_t n);
+    static void leaveText(const Session& s, char* out, size_t n);
     Session* nodeByArg(const char* arg, const char** rest);
 
     // -- backup window (bbs.cpp) ---------------------------------------------

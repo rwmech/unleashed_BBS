@@ -68,7 +68,8 @@ with already filled in.
 | `public_port` | **Outside** on the CONFIG page: the port callers dial from the internet, when your router forwards a different number to the board. Leave it empty if the router forwards the same number as the board's `port`, and the board sends that: the port it is listening on, which follows `port` from the restart that moves it. From 1.2.2, on a board whose `port_map` is on and whose router granted a mapping on a DIFFERENT outside port, an empty value sends the port the mapping actually got, because the listening port is then the one number that is certainly wrong |
 | `interval` | minutes between heartbeats. Ten is plenty; a directory usually considers a board gone after three missed |
 | `nudge_seconds` | **Push secs** on the CONFIG page: the shortest gap, in seconds, between the last heartbeat and one a caller change sends early (see "When it sends" below). 32 as shipped (1.1.2; it was 60), 0 to 3600, and 0 never sends early |
-| `token` | leave it empty. The directory mints one on the first heartbeat and the board writes it back here itself |
+| `public_ssh_port` | **SSH out** on the CONFIG page (**Outside SSH port** at 80), S3 boards only (1.3.0): the port callers dial for SSH from the internet. Empty sends the board's own `ssh_port`, or the port a mapping got. Sent only while `ssh_port` is listening |
+| `token` | leave it empty. The directory mints one on the first heartbeat and the board writes it back here itself. CONFIG takes exactly 32 lower-case hex characters, what the directory mints, or empty (1.3.0): a token cut short in a paste is refused there and says how long it was, rather than going out and quietly starting a new listing |
 | `share_activity` | `yes` adds counts of calls and caller-minutes over the last day, so a directory can rank by how busy a board is. Counts only, never who |
 | `support` | causes you show support for, comma separated, as the slugs the directory publishes (unleashedbbs.com lists them at `/badges`). Up to 16, in at most 95 characters, which is the width of the CONFIG box |
 | `interests` | what you are into, the same way: `c64, electronics, gardening`. Same limits |
@@ -161,6 +162,7 @@ Connection: close
 | `tz` | number | minutes east of UTC, daylight saving already applied. Lets a directory describe this board's busy hours in the hours its own callers keep, instead of in UTC. 0 when the clock has never been set |
 | `interval` | number | minutes between heartbeats, so a directory knows when to call the board quiet rather than guessing |
 | `token` | string | empty on the very first heartbeat, then whatever the directory issued |
+| `ssh_port` | number | the port a caller dials for SSH through the router (1.3.0). Sent only while SSH is listening on a port of its own; absent means no SSH, which is every board without it. A directory ignores a value outside 1 to 65535 |
 | `calls24` | number | calls in the last 24 hours. Only when the sysop turned `share_activity` on |
 | `minutes24` | number | caller-minutes in the last 24 hours. Same condition |
 | `system` | string | the machine the board runs on: the chip and the flash its firmware image can use, `ESP32 · 4 MB` (UTF-8 middle dots), `host` from the host build. Never typed by anybody |

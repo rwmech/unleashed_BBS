@@ -2011,7 +2011,7 @@ bool Bbs::dashBanRow(Session& s, uint8_t which) {
         char ip[16], buf[48];
         ipToText(e.ip, ip, sizeof(ip));
         snprintf(buf, sizeof(buf), "%-16s %u min left", ip,
-                 static_cast<unsigned>((e.until - now + 59999u) / 60000u));
+                 static_cast<unsigned>(BanList::minutesLeft(e, now)));
         uint8_t col = 0;
         rowSeg(s, Color::Grey, buf, col);
         rowEnd(s, col);
@@ -2429,7 +2429,7 @@ void Bbs::dashRight(Session& s, uint8_t& col, uint8_t which) {
                 if (!bans_.at(k, now, e)) continue;
                 ipToText(e.ip, b, sizeof(b));
                 snprintf(note, sizeof(note), "%s, %u min", b,
-                         static_cast<unsigned>((e.until - now + 59999u) / 60000u));
+                         static_cast<unsigned>(BanList::minutesLeft(e, now)));
                 break;
             }
             break;
@@ -3125,8 +3125,12 @@ bool Bbs::rowSys(Session& s) {
         case 33: {
             uint8_t live = 0;                                  // only the bans still running
             BanList::Entry e;
-            for (uint8_t k = 0; k < BBS_BAN_SLOTS; ++k) if (bans_.at(k, plat::millis(), e)) ++live;
-            statNum(s, "IP bans", live, live ? "active" : nullptr);
+            const uint32_t at = plat::millis();
+            for (uint8_t k = 0; k < BBS_BAN_SLOTS; ++k) if (bans_.at(k, at, e)) ++live;
+            // The spill hold (1.3.0) says so here as well as in BANS: SYS is
+            // where a sysop looks first when something about staff is odd.
+            const bool held = bans_.staffHeld(at);
+            statNum(s, "IP bans", live, held ? "staff held" : live ? "active" : nullptr);
             return true;
         }
 
@@ -3575,7 +3579,10 @@ void Bbs::cmdBye(Session& s, const char* arg, uint32_t now) {
         if (lv == Access::Sysop) { elevate(s, now); return; }
         if (lv != Access::None && lv > s.level && s.role == Role::Caller) { coElevate(s, lv, now); return; }
         // A level not above this caller's, or the busy line, which has no
-        // node to keep: a plain logoff, as is a wrong one.
+        // node to keep: a plain logoff, as is a wrong one. While remote staff
+        // is held (1.3.0) the password was not even compared, so say why: a
+        // sysop away from home would otherwise read it as a wrong password.
+        if (lv == Access::None) sayHeld(s, now);
     }
     goodbye(s, now);
 }
@@ -3603,11 +3610,22 @@ Access Bbs::staffPassword(Session& s, const char* pw, uint32_t now, bool* banned
         }
         s.line->staffFails = 0;
     }
+    const bool local = localCaller(s);
+    // The spill counter's hold (1.3.0, BanList::staffHeld): with the ban
+    // table full and three more wrong staff passwords from addresses it had
+    // no room for, a staff password from outside the board's network is not
+    // even compared until the hold runs out. Before the compare, because a
+    // limit that still answers a right guess is no limit at all.
+    if (staffHeld(s, now)) {
+        plat::log("bbs: node %s staff password from %s not checked: remote staff held %u min more",
+                  nodeName(s).t, s.ip, static_cast<unsigned>(bans_.heldMinutes(now)));
+        return Access::None;
+    }
     Access lv = syscfg::passwordLevel(pw);
     // The published default is honoured from the board's own network only.
     // From anywhere else it is a wrong password, ban count and all, because
     // anybody can read it on the install page.
-    if (lv == Access::Sysop && syscfg::get().sysopDefault && !localCaller(s)) {
+    if (lv == Access::Sysop && syscfg::get().sysopDefault && !local) {
         uint32_t a = 0;
         const bool cg = ipFromText(s.ip, a) && cgnatAddr(a);
         plat::log("bbs: node %s default sysop password refused from %s (not local%s)",
@@ -3638,10 +3656,28 @@ Access Bbs::staffPassword(Session& s, const char* pw, uint32_t now, bool* banned
         }
         return Access::None;
     }
-    if (bans_.fail(s.ipAddr, now)) {
-        plat::log("bbs: %s banned for %u min (sysop password)", s.ip,
-                  static_cast<unsigned>(BBS_BAN_MS / 60000u));
-        if (banned) *banned = true;
+    // staffFail, not fail (1.3.0): when the ban table has no room for this
+    // address the failure is counted board-wide rather than not at all, so
+    // filling the table no longer switches the counting off for everybody
+    // else. The call that trips the hold is ended like one that earns a ban.
+    switch (bans_.staffFail(s.ipAddr, now, local)) {
+        case BanList::Fail::Banned:
+            plat::log("bbs: %s banned for %u min (sysop password)", s.ip,
+                      static_cast<unsigned>(BBS_BAN_MS / 60000u));
+            if (banned) *banned = true;
+            break;
+        case BanList::Fail::Held:
+            if (banned) *banned = true;
+            break;
+        case BanList::Fail::Refused:
+            // The board's own network with the table full: not counted (the
+            // LAN is trusted and must never be held), but the call is ended
+            // like a ban, so each guess costs a fresh login (code review).
+            plat::log("bbs: %s staff password with the ban table full, local: not counted, call ended", s.ip);
+            if (banned) *banned = true;
+            break;
+        case BanList::Fail::Counted:
+            break;
     }
     return Access::None;
 }

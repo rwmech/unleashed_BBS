@@ -327,6 +327,11 @@ struct Status {
     bool     carrier  = false;   // external is a private address: callers cannot reach it
     uint16_t port     = 0;       // the telnet port's granted outside port, 0 none
     uint16_t sshPort  = 0;       // the SSH port's, 0 none or no SSH
+    // The last outside port the router granted for each (1.3.0), kept across
+    // a lapse while the setting is on: what announce publishes when nothing
+    // is held (publishPort). 0 never granted, or the setting is off.
+    uint16_t lastPort    = 0;
+    uint16_t lastSshPort = 0;
     uint32_t leftSecs = 0;       // seconds before the lease would run out, 0 when permanent
     // A UPnP router that grants only permanent mappings (IGD error 725).
     // leftSecs is then 0 and means "never expires", not "expired", so every
@@ -386,5 +391,15 @@ void addrText(uint32_t netOrder, char* out, size_t n);
 // port" blank, because a router that already had 6400 taken grants another
 // number and the directory must advertise the one callers can dial.
 uint16_t externalPort(uint16_t internal);
+
+// publishPort (1.3.0): the outside port announce should publish for this
+// internal port. The held mapping's while there is one; after a lapse, a
+// lost gateway or a refused renewal, the LAST one the router granted, not
+// the listening port, because on a router that answered UPnP 718 the
+// listening port is the one number known to be forwarded to another host
+// on the LAN, and callers sent there reach a stranger's box. 0 when the
+// setting is off or nothing was ever granted for this port: announce then
+// publishes the board's own port, as before 1.2.2.
+uint16_t publishPort(uint16_t internal);
 
 }  // namespace portmap

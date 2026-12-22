@@ -117,6 +117,9 @@
 #include "../core/backup.h"          // sdCardKept: the card's size, for the sd badge
 #include "../core/runner.h"         // the name lookup, off the loop (1.1.2)
 #include "../core/portmap.h"        // a port the router forwarded for us (1.2.2)
+#if BBS_HAS_SSH
+#include "../core/sshd.h"           // ssh_port only while SSH runs (1.3.0)
+#endif
 #include "../platform/platform.h"
 #include "chat.h"
 #include "camera.h"            // the camera feature, on a camera board
@@ -203,6 +206,9 @@ constexpr uint8_t    kSystemMax   = 31;     // "ESP32-S3 · 16 MB · PSRAM" is 2
 //                                                             -----
 //                                                             1,343
 //                                     (1,352 on a camera board)
+//   ,"ssh_port":65535 on an SSH board while it listens (1.3.0)   17
+//                                     (1,369 on an SSH camera board,
+//                                     the WS2 and the ETH)
 //
 // Measured, not only added up: test_announce_badges gives the host board
 // exactly this and checks the heartbeat arrives whole. The spare 24 (15 on
@@ -210,7 +216,14 @@ constexpr uint8_t    kSystemMax   = 31;     // "ESP32-S3 · 16 MB · PSRAM" is 2
 // with no quote marks anywhere: every text at its longest and both lists
 // full is 984.
 // ---------------------------------------------------------------------------
+#if BBS_HAS_SSH
+// 1.3.0: ssh_port's 17 bytes would leave an SSH camera board's worst case
+// one byte over 1,368, so the S3s, which have tens of kilobytes of static
+// RAM to spare, get 24 more. The ESP32s, which have no SSH, keep 1,368.
+constexpr uint16_t   kBodyMax     = 1392;
+#else
 constexpr uint16_t   kBodyMax     = 1368;   // 1,343 and the terminator, with room to spare
+#endif
 
 // The room buildBody writes into: kBodyMax, always, on a board. The host
 // build alone lets room_test in [plugin:announce] make it smaller, because
@@ -271,6 +284,16 @@ char     g_system[kSystemMax + 1]  = {};   // plat::hardware, once at start
 // the port setting from the restart that makes it true.
 uint16_t g_public   = BBS_PORT;
 bool     g_publicSet = false;              // public_port is in the file
+#if BBS_HAS_SSH
+// "Outside SSH port" (1.3.0): what a caller dials for SSH through the router.
+// Unset publishes the board's own ssh_port, or the port a mapping got.
+uint16_t g_publicSsh    = 0;
+bool     g_publicSshSet = false;
+uint16_t g_sshSeen      = 0xFFFF;             // see tick
+#endif
+// g_pubSeen (1.3.0): the port publicPort answered last tick, so a change
+// (a router grant on a new number, or a lapse) nudges a round. 0 = none yet.
+uint16_t g_pubSeen   = 0;
 uint16_t g_interval = kIntervalDef;
 uint32_t g_lastRound = 0;                  // when the last round of posts began
 uint16_t g_nudgeSecs = kNudgeDef;          // 0 = never push on a caller change
@@ -497,6 +520,12 @@ void readKey(void* ctx, const char* key, const char* value) {
         long p = strtol(value, nullptr, 10);
         if (p >= 1 && p <= 65535) { g_public = static_cast<uint16_t>(p); g_publicSet = true; }
     }
+#if BBS_HAS_SSH
+    else if (!strcmp(key, "public_ssh_port")) {
+        long p = strtol(value, nullptr, 10);
+        if (p >= 1 && p <= 65535) { g_publicSsh = static_cast<uint16_t>(p); g_publicSshSet = true; }
+    }
+#endif
     else if (!strcmp(key, "nudge_seconds")) {
         long v = strtol(value, nullptr, 10);
         if (v >= 0 && v <= 3600) g_nudgeSecs = static_cast<uint16_t>(v);
@@ -670,11 +699,32 @@ uint16_t took(int r, size_t cap, bool& cut) {
 // (X-Seen-Address). What portmap's address is for is the carrier-NAT
 // verdict, which is a thing to tell the sysop and not the directory.
 // ---------------------------------------------------------------------------
+//
+// 1.3.0: after a mapping lapses the LAST granted port goes out, not the
+// listening one (portmap::publishPort says why), and tick() nudges a round
+// when this answer changes, so the directory hears the new number with the
+// next caller-change push rather than at the next timed heartbeat.
 uint16_t publicPort(Bbs& bbs) {
     if (g_publicSet) return g_public;
-    const uint16_t mapped = portmap::externalPort(bbs.port());
+    const uint16_t mapped = portmap::publishPort(bbs.port());
     return mapped ? mapped : g_public;
 }
+
+#if BBS_HAS_SSH
+// publicSshPort (1.3.0): the SSH twin of publicPort, 0 while there is no SSH
+// port to dial: the board's own ssh_port listener is not bound (ssh_port 0,
+// or it would not bind) or the SSH task is not running. Present means
+// available (PROTOCOL.md), so a field for SSH that is not listening would be
+// a padlock on the listing over a door that does not open. The shared port
+// alone does not count: SyncTERM 1.9 and earlier cannot use it, and a
+// directory line for it would be the telnet port twice.
+uint16_t publicSshPort(Bbs& bbs) {
+    if (!bbs.sshPort() || !sshd::running()) return 0;
+    if (g_publicSshSet) return g_publicSsh;
+    const uint16_t mapped = portmap::publishPort(bbs.sshPort());
+    return mapped ? mapped : bbs.sshPort();
+}
+#endif
 
 // buildBody: the payload, at kBody. False when it did not fit, and then
 // what is there is a fragment that must not be sent. Sized so that cannot
@@ -692,6 +742,14 @@ bool buildBody() {
     j.raw(",\"description\":"); j.str(g_desc);
     j.raw(",\"host\":");        j.str(g_host);
     j.raw(",\"port\":");        j.unum(publicPort(bbs));
+#if BBS_HAS_SSH
+    // ssh_port (1.3.0, PROTOCOL.md): only while SSH is listening on a port
+    // of its own. Compiled out of every board without SSH, so their payload
+    // is byte for byte what 1.2.2 sent.
+    if (const uint16_t sp = publicSshPort(bbs)) {
+        j.raw(",\"ssh_port\":"); j.unum(sp);
+    }
+#endif
     g_sentNodes = bbs.publicNodes();
     g_sentBusy  = bbs.publicBusy();
     j.raw(",\"nodes\":");       j.unum(g_sentNodes);
@@ -1176,6 +1234,29 @@ void beginRound(uint32_t now) {
 
 void tick(uint32_t now) {
     lookupTick();
+    // The published port moved (1.3.0): a grant on another number, or a
+    // lapse. Pushed like a caller change, so the directory does not keep
+    // the old number for up to `interval` minutes. Not on the first look,
+    // which is the start of the plugin and has its first round anyway.
+    {
+        const uint16_t pub = publicPort(Bbs::instance());
+        if (g_pubSeen && pub != g_pubSeen) {
+            plat::log("announce: the published port is now %u%s", static_cast<unsigned>(pub),
+                      g_nudgeSecs ? "; telling the directory" : "");
+            nudge(now);
+        }
+        g_pubSeen = pub;
+#if BBS_HAS_SSH
+        // 0xFFFF is "not looked yet": 0 is a real answer here (no SSH port).
+        const uint16_t sp = publicSshPort(Bbs::instance());
+        if (g_sshSeen != 0xFFFF && sp != g_sshSeen) {
+            plat::log("announce: the published SSH port is now %u%s", static_cast<unsigned>(sp),
+                      g_nudgeSecs ? "; telling the directory" : "");
+            nudge(now);
+        }
+        g_sshSeen = sp;
+#endif
+    }
     if (g_stage != Stage::Idle) { service(now); return; }
     // Held while the sysop password is still the published default (Rob,
     // 1.0.0). A listed board is one strangers will call, and the default is
@@ -1264,13 +1345,32 @@ void showStatus(Bbs& b, Session& s) {
     {
         const uint16_t pub  = publicPort(b);
         const uint16_t mine = b.port() ? b.port() : BBS_PORT;
+        // "last mapping" (1.3.0): the router's grant has lapsed and the one
+        // it last gave is still the number published (portmap::publishPort).
         snprintf(buf, sizeof(buf), "Port %u (%s)", static_cast<unsigned>(pub),
-                 g_publicSet       ? "Outside"
-                 : pub != mine     ? "router mapping"
-                                   : "the board's");
+                 g_publicSet                         ? "Outside"
+                 : pub == mine                       ? "the board's"
+                 : portmap::externalPort(b.port())   ? "router mapping"
+                                                     : "last mapping");
         t.color(tl, Color::Grey);
         t.text(tl, buf);
         t.nl(tl);
+#if BBS_HAS_SSH
+        // And SSH's (1.3.0), the directory's padlocked line. 35 at most.
+        const uint16_t sp = publicSshPort(b);
+        if (sp) {
+            snprintf(buf, sizeof(buf), "SSH port %u (%s)", static_cast<unsigned>(sp),
+                     g_publicSshSet                         ? "Outside"
+                     : sp == b.sshPort()                    ? "the board's"
+                     : portmap::externalPort(b.sshPort())   ? "router mapping"
+                                                            : "last mapping");
+        } else {
+            snprintf(buf, sizeof(buf), "%s", "SSH port not sent (none listening)");
+        }
+        t.color(tl, Color::Grey);
+        t.text(tl, buf);
+        t.nl(tl);
+#endif
     }
     snprintf(buf, sizeof(buf), "Every %u min, %u sent, %u failed",
              static_cast<unsigned>(g_interval), static_cast<unsigned>(g_okCount),
@@ -1439,6 +1539,12 @@ bool start(Bbs& bbs) {
     // callers reach right now. BBS_PORT only if that ever stops being true.
     g_public     = bbs.port() ? bbs.port() : BBS_PORT;
     g_publicSet  = false;
+    g_pubSeen    = 0;
+#if BBS_HAS_SSH
+    g_publicSsh    = 0;
+    g_publicSshSet = false;
+    g_sshSeen      = 0xFFFF;
+#endif
     g_interval   = kIntervalDef;
     // The board's name, and the only place it comes from. This used to be
     // a seed that the plugin's own "name" key could then override, which
@@ -1527,13 +1633,43 @@ void stop() {
 // Labels are nine characters, the width of the form's left column at 40,
 // and each has a twenty character one for 80 (1.1.0).
 // ---------------------------------------------------------------------------
+// tokenCheck: CONFIG's rule for the token row (1.3.0). The directory mints
+// exactly secrets.token_hex(16): 32 lower-case hex characters, and treats
+// an unknown token as a NEW listing rather than a transfer, so a token cut
+// short in a paste (26 characters on HQ's move to the 4.3B) passed every
+// check here and the old listing simply aged out with nothing said. Third
+// token bug of this shape, after the split token of 1.0.1 and the cut reply
+// header of 1.1.2: the length is checked where it is typed now. Empty is
+// fine: it asks the directory for a new one.
+bool tokenCheck(const char* v, char* why, size_t n, bool wide) {
+    const size_t len = strlen(v);
+    if (!len) return true;
+    if (len != 32) {
+        snprintf(why, n, wide ? "The directory issues 32 hex characters; this is %u long. Paste it whole."
+                              : "Token is %u long: wants 32 hex",
+                 static_cast<unsigned>(len));
+        return false;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        const char c = v[i];
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) continue;
+        snprintf(why, n, wide ? "Character %u is '%c': a token is 0-9 and a-f, lower case."
+                              : "Char %u is '%c': only 0-9, a-f",
+                 static_cast<unsigned>(i + 1), (c > 32 && c < 127) ? c : '?');
+        return false;
+    }
+    return true;
+}
+
 const PluginSetting kSettings[] = {
     // Shown, not editable. The board's name lives in board_name on the core
     // Board page, which every board has whether or not it announces, and
     // this is the value that gets published. Showing it here answers "what
     // will the directory call me" without creating a second copy that can
     // disagree with the first.
+#if !BBS_HAS_SSH
     { "name",           "Board",     PS_INFO,  0, 0,     kNameMax,    nullptr, nullptr, "Board name" },
+#endif
     { "owner",          "Sysop",     PS_TEXT,  0, 0,     kNameMax,    nullptr, nullptr, "Sysop name" },
     { "description",    "About",     PS_TEXT,  0, 0,     kDescMax,    nullptr, nullptr, "Description" },
     // Empty means "advertise whatever address the directory saw". A board on
@@ -1548,6 +1684,16 @@ const PluginSetting kSettings[] = {
     { "public_port",    "Outside",   PS_OPTNUM, 1, 65535, 5,
       "What callers dial through your router.", nullptr, "Outside port",
       "The router's outside port, if it differs. Blank: the board's, or a mapping." },
+#if BBS_HAS_SSH
+    // The same for SSH (1.3.0), what the directory's second, padlocked
+    // address line shows. Sent only while ssh_port is listening. 17 rows
+    // would be one past what a form holds, so on an SSH board this row takes
+    // the read-only board name's place (#if below): that name is CONFIG
+    // board's, and ANNOUNCE shows what is published.
+    { "public_ssh_port", "SSH out",  PS_OPTNUM, 1, 65535, 5,
+      "SSH port callers dial through router.", nullptr, "Outside SSH port",
+      "The router's outside SSH port. Blank: the board's ssh_port, or a mapping." },
+#endif
     // Comma separated, so one board can be listed in several directories.
     { "servers",        "Directory", PS_TEXT,  0, 0,     90,          nullptr, nullptr, "Directory URLs" },
     { "interval",       "Every min", PS_NUM,   1, 1440,  4,           nullptr, nullptr, "Heartbeat minutes" },
@@ -1561,7 +1707,11 @@ const PluginSetting kSettings[] = {
     { "support",        "Support",   PS_TEXT,  0, 0,     kListMax,    nullptr, nullptr, "Support badges" },
     { "interests",      "Interests", PS_TEXT,  0, 0,     kListMax,    nullptr, nullptr, "Interest badges" },
     // Issued by the directory and kept so a listing survives a reflash.
-    { "token",          "Token",     PS_TEXT,  0, 0,     kTokenMax,   nullptr, nullptr, "Directory token" },
+    // 1.3.0: exactly 32 lower-case hex characters, or empty (tokenCheck).
+    { "token",          "Token",     PS_TEXT,  0, 0,     kTokenMax,
+      "32 hex characters, from the directory", nullptr, "Directory token",
+      "Issued by the directory: 32 hex characters. Blank asks for a new one.",
+      0, nullptr, nullptr, tokenCheck },
 };
 // The rows the core puts first (kCoreRows: enabled, read, write, admin) and
 // these fill a CONFIG page: one more and CONFIG drops the last silently.
@@ -1594,6 +1744,11 @@ void setting(const char* key, char* out, size_t n) {
     }
     else if (!strcmp(key, "interval"))    snprintf(out, n, "%u", static_cast<unsigned>(g_interval));
     else if (!strcmp(key, "nudge_seconds")) snprintf(out, n, "%u", static_cast<unsigned>(g_nudgeSecs));
+#if BBS_HAS_SSH
+    else if (!strcmp(key, "public_ssh_port")) {
+        if (g_publicSshSet) snprintf(out, n, "%u", static_cast<unsigned>(g_publicSsh));
+    }
+#endif
     else if (!strcmp(key, "share_activity")) snprintf(out, n, "%s", g_activity ? "yes" : "no");
     else if (!strcmp(key, "servers")) {
         // Rebuilt from the parsed list rather than echoed, so what the form

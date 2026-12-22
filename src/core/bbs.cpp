@@ -607,6 +607,11 @@ void Bbs::tick() {
     if (!stackCheckAt_ || now - stackCheckAt_ >= 1000) {     // the full read, once a second
         stackCheckAt_ = now ? now : 1;
         stackWatch(nullptr, nullptr);
+        // The ban and lockout tables retire what has run out (1.3.0), from
+        // this clock because it is the one guaranteed to run: a start stamp
+        // left standing for 49.7 days would read as fresh again.
+        bans_.tick(now);
+        logins_.tick(now);
         // Today's count of calls (1.1.2): worked out here when the day turns
         // (or the clock first comes right), in a pass of the board's own,
         // rather than by whoever logs in first that day. One read of the
@@ -1068,10 +1073,14 @@ void Bbs::closeSession(Session& s, const char* why, uint32_t now) {
         calllog::append(r);
 
         saveCallStats(s, now);            // queued: written by a later pass (1.1.2)
-        if (s.role == Role::Caller) {
-            if (s.visible && !s.lurk) {             // hidden co-sysops leave quietly
+        // The sysop node too since 1.3.0: a visible sysop hanging up used to
+        // say nothing while LURK must say exactly what hanging up says, so a
+        // silent logoff would have been the tell. Hidden staff leave quietly,
+        // because the room already heard them leave when they went.
+        if (s.role == Role::Caller || s.role == Role::Sysop) {
+            if (s.visible && !s.lurk) {
                 char msg[BBS_USER_MAX + 32];
-                snprintf(msg, sizeof(msg), "*** %s left node %u", s.user, s.id);
+                leaveText(s, msg, sizeof(msg));
                 noticeAll(s, msg);
             }
         }
@@ -2387,7 +2396,7 @@ void Bbs::completeLogin(Session& s, uint32_t now) {
         if (plugins::running(i) && p->onPresence) p->onPresence(s);
     }
 
-    snprintf(buf, sizeof(buf), "*** %s is on node %u", s.user, s.id);
+    arrivalText(s, buf, sizeof(buf));
     noticeAll(s, buf, BusKind::Arrival);
 
     // The one account a closed board lets in (closedAdmits) is told so. On
@@ -2630,6 +2639,15 @@ void Bbs::onSysopPassword(Session& s, uint32_t now) {
         arrive(s);
         return;
     }
+    // Held (1.3.0): the answer was not compared, so a typed-ahead one is
+    // given back rather than spent (code review), and the caller is told.
+    if (lv == Access::None && !banned && staffHeld(s, now)) {
+        if (ahead) bans_.aheadGive(s.ipAddr);
+        t.nl(tl);
+        sayHeld(s, now);
+        arrive(s);
+        return;
+    }
     if (ahead && lv == Access::None) {
         // Held and wrong: a skip, said as nothing. The stars go, so the line
         // reads as the question left unanswered, and no "not the sysop
@@ -2667,6 +2685,17 @@ void Bbs::onSysopPassword(Session& s, uint32_t now) {
     sayLine(t, tl, Color::LightRed, "That is not the sysop password.");
     t.nl(tl);
     arrive(s);
+}
+
+// sayHeld: one line saying remote staff access is held, when it is and this
+// caller is outside the board's network (1.3.0). 36 columns at most.
+void Bbs::sayHeld(Session& s, uint32_t now) {
+    if (!staffHeld(s, now)) return;
+    char buf[48];
+    snprintf(buf, sizeof(buf), "Remote staff access held for %u min.",
+             static_cast<unsigned>(bans_.heldMinutes(now)));
+    sayLine(s.term, s.tl, Color::Yellow, buf);
+    s.term.nl(s.tl);
 }
 
 // beginSetup: newly the sysop, so the setup screen, then the form. A board

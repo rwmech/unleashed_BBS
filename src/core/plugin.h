@@ -249,6 +249,14 @@ struct PluginSetting {
     int16_t     warnAbove = 0;
     const char* warn      = nullptr;
     const char* warnShort = nullptr;
+    // check (1.3.0): a value CONFIG must refuse that no range can say, such
+    // as announce's token, which the directory issues as exactly 32 hex
+    // characters. Asked only for a row being changed, after the core's own
+    // checks. Null (as shipped) or true is fine; false refuses the save with
+    // `why` on the status line, written for the width (`wide` is 80 columns
+    // and over: 78 characters there, 38 at 40). Appended after warnShort,
+    // so every table before it compiles unchanged.
+    bool (*check)(const char* value, char* why, size_t n, bool wide) = nullptr;
 };
 
 // kSettingMax: the longest value CONFIG can hold for one setting. A cap
