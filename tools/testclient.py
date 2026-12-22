@@ -2922,7 +2922,7 @@ class PtyCaller(Caller):
         self.first_probe = None
 
 
-def serial_line_board(port, extra=None, env_extra=None):
+def serial_line_board(port, extra=None, env_extra=None, no_sysop_password=False):
     """A board copy with the serial plugin in caller mode on a fresh pty.
     Returns (proc, tmp, master fd, slave fd); serial_line_stop tidies up."""
     import tty
@@ -2933,7 +2933,10 @@ def serial_line_board(port, extra=None, env_extra=None):
     edits.update(extra or {})
     tmp = copy_data()
     cfg = tmp / "data" / "user" / "system.cfg"
-    cfg.write_text(cfg_with(cfg.read_text(), edits))
+    text = cfg_with(cfg.read_text(), edits)
+    if no_sysop_password:                    # the published default is in force
+        text = re.sub(r"(?m)^sysop_password\s*=.*\n", "", text)
+    cfg.write_text(text)
     env = {"BBS_SERIAL_DEV2": os.ttyname(slave)}
     env.update(env_extra or {})
     proc = start_copy(tmp, (str(port),), env_extra=env)
@@ -23607,6 +23610,121 @@ def ham_answer(st, rfpass, wrong=False):
     return pos
 
 
+def test_ham_pass_row():
+    """PROFILE never shows a radio passphrase back, and keeps it (1.3.0).
+
+    The row held the passphrase in the clear. It opens as eight stars now;
+    left alone, a save keeps the one in the file, and the first key replaces
+    the lot. What is typed does show, since the radio login asks for its
+    letters by position. A catch: before the merge the reopened form printed
+    the passphrase."""
+    print("Packet radio: the RF pass row")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    port = PORT + 3990
+    tnc, tmp, proc = ham_board(port)
+    users_txt = tmp / "data" / "user" / "users.txt"
+    call_note, pass_note = b"Your call, as on the air", b"never your password"
+    ok = True
+
+    def stored():
+        m = re.search(r"\[RfRow\](.*?)(?=\n\[|\Z)", users_txt.read_text(), re.S)
+        return dict(re.findall(r"^(callsign|rf_pass) = (.*)$", m.group(1), re.M)) if m else {}
+
+    def profile(c):
+        c.buf.clear()
+        c.send(b"profile\r")
+        opened = c.wait_for(b"YOUR PROFILE", 6)
+        c.pump(0.6)
+        return opened
+
+    def save(c):
+        c.send(F1)
+        done = c.wait_for(b"Profile saved.", 6)
+        c.pump(0.3)
+        return done
+
+    try:
+        c = Caller(ansi=True, port=port)
+        ok &= check("a telnet caller logs in", c.wait_for(b"Enter your handle", 12) and login(c, "RfRow"))
+        ok &= check("PROFILE opens", profile(c))
+        ok &= check("it has a callsign row", cfg_walk_to(c, call_note))
+        c.send(b"n0call-3")
+        ok &= check("the call saves", save(c) and stored().get("callsign") == "N0CALL-3")
+        profile(c)
+        ok &= check("with a call set, the RF pass row is there", cfg_walk_to(c, pass_note))
+        c.send(HAM_PASS.encode())
+        ok &= check("a passphrase saves", save(c) and stored().get("rf_pass") == HAM_PASS)
+        profile(c)
+        ok &= check("opened again, the passphrase is not on the screen", HAM_PASS.encode() not in plain(c.buf))
+        ok &= check("stars are", b"********" in plain(c.buf))
+        ok &= check("a save that leaves the row alone keeps it",
+                    save(c) and stored().get("rf_pass") == HAM_PASS)
+        profile(c)
+        cfg_walk_to(c, pass_note)
+        c.send(b"Second9pass")
+        ok &= check("typing replaces it whole", save(c) and stored().get("rf_pass") == "Second9pass")
+        profile(c)
+        cfg_walk_to(c, call_note)
+        c.send(b"\x08" * 12)
+        ok &= check("no call, no passphrase", save(c) and stored() == {})
+        c.close()
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_serial_line_local():
+    """A modem line is not the board's own network unless told so (1.3.0).
+
+    line_local unset follows the hang-up: a line a key starts is somebody at
+    a terminal, and the published default sysop password works from it; one
+    answered by carrier is anybody with a phone, and there it is a wrong
+    password. line_local = yes says otherwise for a terminal wired to DCD.
+    A catch: before the merge every line was local, whatever the hang-up."""
+    print("Serial caller line: which lines count as local")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    import shutil
+    import tempfile
+    ok = True
+    dcd = {("plugin:serial", "line_hangup"): "dcd", ("plugin:serial", "line_pin"): "13"}
+    for what, extra, local in (
+            ("hang-up idle", {}, True),
+            ("hang-up dcd", dcd, False),
+            ("hang-up dcd, line_local = yes", {**dcd, ("plugin:serial", "line_local"): "yes"}, True)):
+        pins = pathlib.Path(tempfile.mkdtemp(prefix="bbs-gpio-"))
+        (pins / "13").write_text("0")                     # carrier up throughout
+        proc, tmp, master, slave = serial_line_board(
+            PORT + 3934, {("plugin:serial", "line_idle"): "10", ("", "closed"): "no", **extra},
+            {"BBS_HOST_GPIO_DIR": str(pins)}, no_sysop_password=True)
+        try:
+            copy_log(tmp, "caller line on node")
+            t = PtyCaller(master)
+            ok &= check(f"{what}: the line answers", serial_call(t))
+            # The first-boot setup is offered to a local caller only, ahead
+            # of the prompt, and its answer is the published default.
+            login(t, "LocalLine", wait_main=False)
+            offered = t.wait_for(b"has not been set up yet", 8 if local else 4)
+            ok &= check(f"{what}: the first-boot setup is " + ("offered" if local else "not offered"),
+                        offered == local)
+            if local:
+                t.wait_for(b"Sysop password", 5)
+                t.send(b"unleashed\r")
+                ok &= check(f"{what}: the published default works", t.wait_for(b"SysOp node", 8))
+            else:
+                t.send(b"bye unleashed\r")
+                ok &= check(f"{what}: the published default is a wrong password",
+                            "default sysop password refused" in copy_log(tmp, "default sysop password refused", 8))
+            t.close()
+        finally:
+            serial_line_stop(proc, tmp, master, slave)
+            shutil.rmtree(pins, ignore_errors=True)
+    return ok
+
+
 def test_ham_guest():
     """An unknown call is a guest named by the call, in radio mode (1.3.0)."""
     print("Packet radio: a call with no account is a guest")
@@ -23999,8 +24117,8 @@ ORDER_NAMES = [
     "test_config_serial_rows", "test_config_chat_colours", "test_config_announce_desc",
     "test_config_pin_holders", "test_config_forums_grow", "test_config_warn_levels",
     "test_ham_guest", "test_ham_login", "test_ham_wrong", "test_ham_hangup_strikes",
-    "test_ham_lossy", "test_ham_tnc2", "test_ham_lines_full", "test_ham_beacon",
-    "test_serial", "test_serial_line", "test_serial_line_dcd", "test_serial_line_xoff",
+    "test_ham_lossy", "test_ham_tnc2", "test_ham_lines_full", "test_ham_beacon", "test_ham_pass_row",
+    "test_serial", "test_serial_line", "test_serial_line_dcd", "test_serial_line_local", "test_serial_line_xoff",
     "test_serial_line_staff_count",
     "test_motd", "test_idle_login", "test_busy",
     "test_screens", "test_exit_screen", "test_welcome_connecting", "test_paced_chatin",
