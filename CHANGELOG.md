@@ -72,8 +72,10 @@ on hardware.
 - **No CONFIG label or note can be cut by its column any more.** Every core
   page's and plugin's table is checked at compile time against the 9/20
   label columns and the 38/78 status line (`core/cfgwidth.h`), and the host
-  build logs `form: CUT` for anything built at run time;
-  `test_config_widths` walks every page at 40 and 80. Three such cuts had
+  build logs `form: CUT` for anything built at run time and, as it starts,
+  for every row of every plugin in the registry, whoever wrote it and on
+  whatever sub-page; `test_config_widths` walks every page at 40 and 80 and
+  fails on either. Three such cuts had
   shipped before this, and the check found two more on its first camera
   build: CONFIG camera's Size and Names notes were 42 and 41 columns on a
   38 column status line, so a 40 column sysop read "up to its larg". Both
@@ -87,7 +89,8 @@ on hardware.
 - **Rules and frames in the stock screens are the rule and risk roles**, so
   they no longer vanish blue on blue in C64 blue or red on red in Hot Dog
   Stand; in the default the rules are dark cyan and the busy sign's frame
-  bright red. The CODES screen's colour samples are the colours they name in
+  bright red. The 4.3B's CONFIG panel Sleep note at 80 was 85 columns on a
+  78 column line and is shorter. The CODES screen's colour samples are the colours they name in
   every theme.
 - **Hot Dog Stand's risk is a black box on ANSI and plain light red on
   PETSCII**, and an erase or a clear screen under it uses the theme's red,

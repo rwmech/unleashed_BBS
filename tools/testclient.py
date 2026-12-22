@@ -22451,7 +22451,12 @@ def test_config_widths():
         ok &= check("%d columns: the walk opened the pages it listed" % width,
                     len(names) >= 10 and drew >= len(names) - 2)
         c.close()
-    cut = [l for l in host_log()[before:].splitlines() if "form: CUT" in l]
+    log = host_log()
+    cut = [l for l in log[before:].splitlines() if "form: CUT" in l]
+    # And every plugin's table as the board started, read generically by
+    # plugins::begin, so a row on a sub-page this walk never opens, or one a
+    # later plugin adds, is still checked (1.3.0).
+    cut += [l for l in log[:before].splitlines() if "form: CUT setting" in l]
     for l in cut[:8]:
         print("    " + l.strip())
     ok &= check("no label or note was cut", not cut)
