@@ -492,16 +492,24 @@ BOX_W_80 = 56
 
 
 def colours_self_contained(data):
-    """Every SGR that sets a foreground has to clear the attributes first.
+    """Nothing is ever turned OFF except by SGR 0, and the first colour is one.
 
     ESC[1;33m sets bold and a foreground and clears nothing, so a reverse
-    attribute that is still set survives it; ESC[0;33;1m does not. That is
-    the rule that fixed the form's reverse-video bleed and it is cheap to
-    hold, so hold it.
+    attribute that is still set survives it; ESC[0;33;1m does not. That rule
+    fixed the form's reverse-video bleed, and until 1.3.0 it was held by
+    clearing before every colour. A compact form draw (Term::compact) now
+    sends only what it adds to an SGR 0 before it, which is as safe: what
+    broke was an off code (22 to 29, 39, 49) that ANSI.SYS never had and
+    SyncTERM ignores, so none of those may appear. Whether a highlight really
+    was left behind is AttrScreen's to say, on the same bytes.
     """
+    first = True
     for m in re.finditer(rb"\x1b\[([0-9;]*)m", bytes(data)):
-        p = m.group(1).decode().split(";")
-        if any(v.isdigit() and 30 <= int(v) <= 37 for v in p) and p[0] != "0":
+        p = [int(v) for v in m.group(1).decode().split(";") if v.isdigit()] or [0]
+        if first and p[0] != 0:
+            return False
+        first = False
+        if any(22 <= v <= 29 or v in (39, 49) for v in p):
             return False
     return True
 
@@ -1513,7 +1521,7 @@ def test_accounts():
     ok &= check("the form leaves exactly one run of reverse video", len(runs) == 1)
     ok &= check("and it is the focused field's box (col %d, %d wide), not a label"
                 % (BOX_COL_80, BOX_W_80), one_box)
-    ok &= check("every colour the form sends clears the attributes before it",
+    ok &= check("nothing the form sends is turned off but by SGR 0",
                 colours_self_contained(form))
     c.send(b"\x1b")
     c.wait_for(b"Enter your handle", 3)
@@ -22607,11 +22615,20 @@ def test_ssh_micro_sign():
 
 
 def _announce_body(s):
-    """ANNOUNCE TEST's payload, spaces taken out, as one string."""
-    s.buf.clear()
-    s.send(b"announce test\r")
-    s.wait_for(b"software", 10)
-    s.pump(1.0)
+    """ANNOUNCE TEST's payload, spaces taken out, as one string.
+
+    While a heartbeat is on its way out the payload's buffer is in use and the
+    board answers "TEST again in a moment", so this does what it says. An
+    elevation just nudged one, which is when the tests ask (1.3.0: one lane in
+    fourteen met it, and waited ten seconds for a payload nobody would send)."""
+    end = time.time() + 15
+    while True:
+        s.buf.clear()
+        s.send(b"announce test\r")
+        wait_any(s, (b"software", b"TEST again"), 10)
+        s.pump(1.0)
+        if b"TEST again" not in s.buf or time.time() > end:
+            break
     return plain(s.buf).decode(errors="replace").replace(" ", "")
 
 
