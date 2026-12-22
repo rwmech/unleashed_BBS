@@ -2483,7 +2483,11 @@ this tree.
     staff elevation held while the attack lasts.** They cannot raise the guess
     rate, the LAN still elevates, and no ban is lifted.
   - **D: the network stack made visible**, and the HQ theory corrected (above).
-  - **E: themes**, and a check that every CONFIG label and note fits.
+  - **E: themes** to internal/tty-ux-themes-2026-10-01.md (+18 KB of flash,
+    +48 to +80 bytes static), and a check that every CONFIG label and note
+    fits, at compile time where a table is constexpr and over the whole plugin
+    registry at the host's start-up. It found three cut notes, all in tables
+    only a target build compiles.
   - What the merge settled, worth keeping:
     - **"Is this caller local" is `localCaller(s)`, never `localAddr(s.ip)`.**
       A stream line's `ip` is its name. Lane C asked by address in three
@@ -2502,6 +2506,20 @@ this tree.
       twelve `Session::edit`s) out of about 2,000 left.
     - `line_local` unset is local only when a key starts the call: carrier
       detect and DTR mean a modem, and a modem is anybody with a phone.
+    - **Review the seams, not only the lanes.** Every lane had passed its own
+      review; a sixth, told to look only at where they meet, found eleven, and
+      no conflict marker pointed at any of them. The two that mattered: one
+      `reserved_` bitmask for two owners, where either could release the
+      other's node, and "restart every plugin" on a core CONFIG save, written
+      when no plugin's restart hung up a caller (`PF_KEEP` now).
+    - **`fl_ &= FL_IAC` in Term meant "clear everything but IAC", and became
+      wrong when a second lasting flag arrived** (radio). It is `FL_KEEP` now:
+      name what survives, or the next flag is dropped at the first colour.
+    - **`login()` in testclient returns False without printing a FAIL.** A test
+      that `&=`s it reports FAILURES with nothing failed. Wrap it in a check.
+    - Measure a full form redraw whenever an escape gets longer: painting the
+      background cost 3 bytes a colour and took a 16-row form past
+      `BBS_RX_ROOM`, which `Term::compact` brought back under.
   - **Open, and Rob's: the board does nothing at all without a network.**
     `bbsTask` waits for Wi-Fi or Ethernet before `Bbs::begin`, so a TNC or a
     terminal on a serial line is dead on a board with no router in range,

@@ -24,6 +24,35 @@ Every released build of µnleashed BBS, newest first. Versions are `MAJOR.MINOR.
 
 A build is only marked **on hardware** once it has run on a real ESP32-WROOM-32E with a caller connected. Everything else is host-tested through `tools/testclient.py`.
 
+## 1.3.0-dev.1, unreleased
+
+**Packet radio, a serial caller line, themes, and the network stack made
+visible.** Five lanes merged; each has its own section below. Host-tested
+only: nothing here has run on a board, and packet radio has never been on a
+radio.
+
+What changed as they came together:
+
+- **The radio and the serial caller line can both be on.** Each keeps its own
+  nodes and steps round the other's. Both used to want node 10.
+- **Saving another CONFIG page no longer hangs up the radio's callers.** Only a
+  change to `CONFIG hamradio` restarts it.
+- **`line_local` is `auto`, `yes` or `no`**, `auto` as shipped: a serial line a
+  key starts counts as the board's own network, one answered by carrier or
+  hung up with DTR is a modem and does not.
+- **A radio passphrase already set shows as stars** in PROFILE and USER EDIT,
+  and stays that way when a save is refused.
+- **With third-party traffic off, a page from a telnet caller is not sent over
+  the air** either.
+- **DROP after LURK reads as calling in**, the way SHOW does.
+- **The board queues eight callers knocking at once** (it was four, and four
+  abandoned connections from a scanner shut everybody out for 20 seconds).
+- **CONFIG announce takes a token of 32 to 40 hex characters**, so a directory
+  that issues longer ones than ours still works.
+- **The AI-Thinker ESP32-CAM has no packet radio**: no pins are left for a TNC.
+- `littlefs` and `mdns` are pinned to the exact versions 1.2.2 shipped with. A
+  range had let every fresh checkout take whatever was newest.
+
 ## 1.3.0-ham, unreleased
 
 Packet radio, lane B of 1.3.0: the board runs AX.25 itself over an RS-232
