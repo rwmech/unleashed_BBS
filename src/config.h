@@ -95,7 +95,11 @@
 // transfer buffers and for whatever comes after them. It is also the sort
 // of number the boards this is modelled on actually had.
 #define BBS_MAX_NODES       10
-#define BBS_LISTEN_BACKLOG  4
+// Callers knocking whom the board has not answered yet. lwIP counts a
+// half-open connection here and gives it no backoff, so at 4 four abandoned
+// attempts from one scanner shut every caller out for about 20 seconds
+// (1.3.0). Each costs heap only while it waits, never a socket.
+#define BBS_LISTEN_BACKLOG  8
 
 // TCP keepalive on every caller socket: a line whose far end vanished
 // (C64 switched off, cable pulled) is dropped in about idle + intvl * cnt
@@ -403,6 +407,16 @@
 #define BBS_CARD_STEP_BYTES     8192     // zip bytes written to the card per loop pass
 #define BBS_RESTORE_ASK_MS      60000    // the sysop has this long to answer Y/N
 #define BBS_NIGHTLY_HOUR        3        // local hour the nightly backup is made
+
+// ---------------------------------------------------------------------------
+// Packet radio (1.3.0, HAM.md): in every build but a board with no pins left
+// for a TNC, whose profile (board.h) sets this to 0. Without it there is no
+// plugin, no login by callsign, and no callsign or RF pass on an account: a
+// users.txt that carries them loads, and loses them when it is next written.
+// ---------------------------------------------------------------------------
+#ifndef BBS_HAS_HAM
+#define BBS_HAS_HAM             1
+#endif
 
 // ---------------------------------------------------------------------------
 // SSH (1.1.2 preview): a board profile that can carry it sets BBS_HAS_SSH

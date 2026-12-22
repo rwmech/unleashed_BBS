@@ -23998,6 +23998,8 @@ ORDER_NAMES = [
     "test_forms_wide", "test_forms_narrow", "test_forms_ascii_wide", "test_whois_wide",
     "test_config_serial_rows", "test_config_chat_colours", "test_config_announce_desc",
     "test_config_pin_holders", "test_config_forums_grow", "test_config_warn_levels",
+    "test_ham_guest", "test_ham_login", "test_ham_wrong", "test_ham_hangup_strikes",
+    "test_ham_lossy", "test_ham_tnc2", "test_ham_lines_full", "test_ham_beacon",
     "test_serial", "test_serial_line", "test_serial_line_dcd", "test_serial_line_xoff",
     "test_serial_line_staff_count",
     "test_motd", "test_idle_login", "test_busy",

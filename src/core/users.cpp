@@ -326,6 +326,7 @@ private:
         else if (!strcmp(key, "day_minutes")) { if (number(iss, key, val, 0xFFFFu, n)) u.dayMinutes = static_cast<uint16_t>(n); }
         else if (!strcmp(key, "locked"))      { u.locked = ieq(val, "yes") || !strcmp(val, "1"); }
         else if (!strcmp(key, "land"))        { u.land = users::landFromKey(val); }
+#if BBS_HAS_HAM
         else if (!strcmp(key, "callsign"))    {
             if (iss && strlen(val) >= sizeof(u.callsign)) problem(iss, "callsign is too long");
             snprintf(u.callsign, sizeof(u.callsign), "%s", val);
@@ -334,6 +335,10 @@ private:
             if (iss && unescapedLen(val) >= sizeof(u.rfPass)) problem(iss, "rf_pass is too long");
             copyUnescaped(u.rfPass, sizeof(u.rfPass), val);
         }
+#else
+        // Another board's radio fields: known, so no complaint, and dropped.
+        else if (!strcmp(key, "callsign") || !strcmp(key, "rf_pass")) {}
+#endif
         else if (!strcmp(key, "id"))          { if (number(iss, key, val, 0xFFFFFFFFu, n)) u.id = n; }
         else if (!strcmp(key, "retired"))     { u.retired = ieq(val, "yes") || !strcmp(val, "1"); }
         else if (!strcmp(key, "staff_at"))    { if (number(iss, key, val, 0xFFFFFFFFu, n)) u.staffAt = n; }
@@ -467,8 +472,10 @@ void writeRecord(FILE* f, const UserRec& u) {
             u.staffIp);
     // Only when set (1.3.0), so an account with no radio is the same bytes
     // as before, then the blank line that ends the block.
+#if BBS_HAS_HAM
     if (u.callsign[0]) fprintf(f, "callsign = %s\n", u.callsign);
     if (u.rfPass[0]) { fputs("rf_pass = ", f); writeEscaped(f, u.rfPass); fputc('\n', f); }
+#endif
     fputc('\n', f);
 }
 
@@ -731,6 +738,7 @@ bool byId(uint32_t id, UserRec& out) {
     return found;
 }
 
+#if BBS_HAS_HAM
 Lookup byCall(const char* base, uint32_t skip, UserRec& out) {
     if (!base || !*base) return Lookup::Missing;
     char p[96];
@@ -753,6 +761,7 @@ Lookup byCall(const char* base, uint32_t skip, UserRec& out) {
     statsOverlay(out);
     return Lookup::Found;
 }
+#endif
 
 uint8_t count() {
     // The index's count (1.1.2): the handle prompt asked twice a caller.

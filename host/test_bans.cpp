@@ -59,6 +59,10 @@
 #include <cstdio>
 #include <cstdint>
 
+// platform_host.cpp's socket count asks the radio's host file, which this
+// test does not link.
+namespace plat { uint8_t hostRadioSockets() { return 0; } }
+
 namespace {
 
 int g_pass = 0;

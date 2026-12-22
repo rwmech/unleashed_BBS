@@ -198,7 +198,7 @@ Lane C of 1.3.0: security and small fixes. Host-tested, not on hardware.
   to publishing its listening port, which on a router that had refused it
   (UPnP 718) is another machine's. A change in the published port now sends
   a heartbeat at once. PORTMAP and ANNOUNCE say so.
-- **CONFIG announce takes a token of exactly 32 lower-case hex characters**,
+- **CONFIG announce takes a token of 32 to 40 lower-case hex characters**,
   or none, and says how long a cut one was.
 - **`ssh_port` in announce** on the S3 boards, while SSH listens on a port of
   its own, with an **Outside SSH port** row on CONFIG announce (it takes the

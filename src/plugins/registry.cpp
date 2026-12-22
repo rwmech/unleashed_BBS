@@ -39,7 +39,9 @@
 extern const Plugin kExamplePlugin;
 extern const Plugin kChatPlugin;
 extern const Plugin kSerialPlugin;
+#if BBS_HAS_HAM
 extern const Plugin kHamPlugin;          // packet radio over a KISS TNC (1.3.0)
+#endif
 extern const Plugin kAnnouncePlugin;
 extern const Plugin kSdPlugin;
 extern const Plugin kFilesPlugin;
@@ -73,7 +75,9 @@ const Plugin* const kPlugins[] = {
     &kExamplePlugin,
     &kChatPlugin,
     &kSerialPlugin,
+#if BBS_HAS_HAM
     &kHamPlugin,
+#endif
     &kAnnouncePlugin,
     &kLightsPlugin,
 #ifdef BBS_HAS_LCD

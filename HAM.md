@@ -40,7 +40,10 @@ Examples here use `N0CALL`. Use your own call.
 - A radio, wired to the TNC as its manual says.
 - An RS-232 level shifter on the board's side: a MAX3232 module. RS-232 swings
   to about ±12 V and will destroy a GPIO wired to it directly.
-- Two free GPIOs for the board's UART1 (the serial plugin keeps UART2).
+- Two free GPIOs for the board's UART1 (the serial plugin keeps UART2). The
+  AI-Thinker ESP32-CAM has none left once its card and camera are wired, so
+  its build has no packet radio at all: no `CONFIG hamradio`, and an account's
+  callsign and RF pass restored onto it from another board are dropped.
 
 ## Wiring
 

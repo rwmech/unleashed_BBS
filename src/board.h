@@ -1001,6 +1001,13 @@
 #define BBS_BOARD_NAME        "AI-Thinker ESP32-CAM"
 #define BBS_BOARD_PLUGINS     1       // the camera
 
+// Packet radio (1.3.0) needs two free pins for the TNC's UART. The card, the
+// flash LED, the PSRAM and the camera take every pin this board has, so it is
+// left out of the build rather than switched off: a plugin that can never
+// start still cost 24 KB of flash and 312 bytes of a static DRAM budget with
+// two thousand left.
+#define BBS_HAS_HAM           0
+
 #define BBS_BOARD_TAG         "ESPCAM"
 #define BBS_BOARD_VERSION     "1.0.7"
 

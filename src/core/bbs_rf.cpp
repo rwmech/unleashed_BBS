@@ -34,6 +34,8 @@
  * ===========================================================================
  */
 
+#include "../config.h"
+#if BBS_HAS_HAM                 // left out on a board with no pins for a TNC
 #include "bbs.h"
 #include "bbs_util.h"
 #include "ax25.h"
@@ -367,6 +369,11 @@ bool Bbs::radioRefuses(Session& s, const Command& c) {
 // that already had a call when the form opened, so a new call is saved first
 // and the passphrase is set on the next PROFILE.
 // ---------------------------------------------------------------------------
+namespace {
+// What a passphrase already set shows as, and a value nobody may choose.
+constexpr char kRfMask[] = "********";
+}  // namespace
+
 uint8_t Bbs::addRadioFields(Session& s, uint8_t n) {
     if (!radioOn()) return n;
     auto L = [&](const char* narrow, const char* wideText) { return Form::pick(s.term, narrow, wideText); };
@@ -381,8 +388,13 @@ uint8_t Bbs::addRadioFields(Session& s, uint8_t n) {
                                                : "As on the air. Blank: none.";
     if (s.edit.callsign[0]) {
         at = n;
+        // One already set shows as stars and the first key replaces it, but
+        // what is typed shows: the login asks for its letters by position,
+        // so somebody who mistyped it blind could never answer.
+        const bool set = s.edit.rfPass[0] != '\0';
+        if (set) snprintf(s.edit.rfPass, sizeof(s.edit.rfPass), "%s", kRfMask);
         addField(s, n, L("RF pass", "Radio passphrase"), s.edit.rfPass,
-                 static_cast<uint8_t>(sizeof(s.edit.rfPass) - 1), FF_NONE);
+                 static_cast<uint8_t>(sizeof(s.edit.rfPass) - 1), set ? FF_REPLACE : FF_NONE);
         if (at < Form::kMaxFields)
             s.fields[at].note = s.term.cols() >= 60 ? "8 to 16. Sent in the clear by radio; never your password."
                                                    : "8-16. Not your password.";
@@ -395,6 +407,12 @@ int8_t fieldFor(const Session& s, const char* buf) {
     for (uint8_t i = 0; i < Form::kMaxFields; ++i)
         if (s.fields[i].buf == buf) return static_cast<int8_t>(i);
     return -1;
+}
+
+// rfUntouched: the row still holds the stars it opened with. The flag goes
+// with the first key, so stars somebody typed are not mistaken for them.
+bool rfUntouched(const Session& s, int8_t i) {
+    return (s.fields[i].flags & FF_REPLACE) && !strcmp(s.edit.rfPass, kRfMask);
 }
 }  // namespace
 
@@ -433,12 +451,12 @@ bool Bbs::checkRadioFields(Session& s) {
         s.edit.rfPass[0] = '\0';                    // no call, no passphrase
     }
     const int8_t pi = fieldFor(s, s.edit.rfPass);
-    if (pi >= 0 && s.edit.rfPass[0]) {
+    if (pi >= 0 && s.edit.rfPass[0] && !rfUntouched(s, pi)) {
         const size_t len = strlen(s.edit.rfPass);
         bool clean = true;
         for (const char* p = s.edit.rfPass; *p; ++p)
             if (*p <= ' ' || *p > '~') clean = false;
-        if (len < BBS_RF_PASS_MIN || !clean) {
+        if (len < BBS_RF_PASS_MIN || !clean || !strcmp(s.edit.rfPass, kRfMask)) {
             s.form.fail(static_cast<uint8_t>(pi), "8 to 16 letters, digits or signs", s.term, s.tl);
             return false;
         }
@@ -449,6 +467,10 @@ bool Bbs::checkRadioFields(Session& s) {
 void Bbs::copyRadio(const Session& s, UserRec& to) {
     if (fieldFor(s, s.edit.callsign) < 0) return;
     snprintf(to.callsign, sizeof(to.callsign), "%s", s.edit.callsign);
-    if (fieldFor(s, s.edit.rfPass) >= 0 || !s.edit.callsign[0])
+    const int8_t pi = fieldFor(s, s.edit.rfPass);
+    if (pi >= 0 && rfUntouched(s, pi)) return;       // still the stars: the one in the file stands
+    if (pi >= 0 || !s.edit.callsign[0])
         snprintf(to.rfPass, sizeof(to.rfPass), "%s", s.edit.rfPass);
 }
+
+#endif  // BBS_HAS_HAM

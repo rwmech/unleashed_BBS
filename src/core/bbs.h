@@ -741,6 +741,7 @@ private:
     void lineRead(Session& s, uint32_t now);
     // Packet radio callers (bbs_rf.cpp, 1.3.0): the login by callsign and
     // passphrase letters, the account rows, and what radio refuses.
+#if BBS_HAS_HAM
     bool radioOn() const;
     void rfStart(Session& s, uint32_t now);
     void rfWait(Session& s, uint32_t now);
@@ -751,6 +752,16 @@ private:
     uint8_t addRadioFields(Session& s, uint8_t n);
     bool checkRadioFields(Session& s);
     static void copyRadio(const Session& s, UserRec& to);
+#else
+    // No radio on this board: the hooks stay, and cost nothing.
+    void rfStart(Session&, uint32_t) {}
+    void rfWait(Session&, uint32_t) {}
+    void rfAnswer(Session&, uint32_t) {}
+    bool radioRefuses(Session&, const Command&) { return false; }
+    uint8_t addRadioFields(Session&, uint8_t n) { return n; }
+    bool checkRadioFields(Session&) { return true; }
+    static void copyRadio(const Session&, UserRec&) {}
+#endif
     bool rfThirdParty_ = true;       // the ham plugin's third-party switch
     // lineDrop: l.drop at the core's pass, ended() included (line.h).
     void lineDrop(cline::Line& l, uint32_t now);

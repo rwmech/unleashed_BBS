@@ -1641,12 +1641,14 @@ void stop() {
 // check here and the old listing simply aged out with nothing said. Third
 // token bug of this shape, after the split token of 1.0.1 and the cut reply
 // header of 1.1.2: the length is checked where it is typed now. Empty is
-// fine: it asks the directory for a new one.
+// fine: it asks the directory for a new one. Longer is taken, up to what
+// the board holds: ours mints 32, another directory may mint more, and the
+// bug was only ever a short one.
 bool tokenCheck(const char* v, char* why, size_t n, bool wide) {
     const size_t len = strlen(v);
     if (!len) return true;
-    if (len != 32) {
-        snprintf(why, n, wide ? "The directory issues 32 hex characters; this is %u long. Paste it whole."
+    if (len < 32) {
+        snprintf(why, n, wide ? "A token is 32 hex characters or more; this is %u long. Paste it whole."
                               : "Token is %u long: wants 32 hex",
                  static_cast<unsigned>(len));
         return false;
@@ -1708,7 +1710,7 @@ const PluginSetting kSettings[] = {
     { "support",        "Support",   PS_TEXT,  0, 0,     kListMax,    nullptr, nullptr, "Support badges" },
     { "interests",      "Interests", PS_TEXT,  0, 0,     kListMax,    nullptr, nullptr, "Interest badges" },
     // Issued by the directory and kept so a listing survives a reflash.
-    // 1.3.0: exactly 32 lower-case hex characters, or empty (tokenCheck).
+    // 1.3.0: 32 or more lower-case hex characters, or empty (tokenCheck).
     { "token",          "Token",     PS_TEXT,  0, 0,     kTokenMax,
       "32 hex characters, from the directory", nullptr, "Directory token",
       "Issued by the directory: 32 hex characters. Blank asks for a new one.",

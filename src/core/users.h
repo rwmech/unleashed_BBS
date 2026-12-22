@@ -138,8 +138,12 @@ struct UserRec {
     // because it crosses the air in the clear anyway: it is never the
     // account's password and never staff. Both empty on every account
     // written before 1.3.0, and only written to users.txt when set.
+    // Not on a board without the radio (BBS_HAS_HAM): every Session carries a
+    // UserRec, so 27 bytes here are 324.
+#if BBS_HAS_HAM
     char     callsign[10] = {};
     char     rfPass[17]   = {};
+#endif
     uint8_t  level      = 0;           // staff rank, an Access value: 0 user,
                                        // 1 co-sysop 2, 2 co-sysop 1, 3 sysop.
                                        // Set when that password is entered;
@@ -240,7 +244,9 @@ bool byId(uint32_t id, UserRec& out);
 // SSID), skipping the account `skip` (0 for none). One walk of users.txt,
 // so it is for a radio login on the runner and for a form's save, which
 // rewrites the file anyway. Error is a file that would not open.
+#if BBS_HAS_HAM
 Lookup byCall(const char* base, uint32_t skip, UserRec& out);
+#endif
 
 // at: index-th account in file order (for listings)
 bool at(uint8_t index, UserRec& out);

@@ -33,6 +33,8 @@
  * ===========================================================================
  */
 
+#include "../config.h"
+#if BBS_HAS_HAM                 // left out on a board with no pins for a TNC
 #include "../core/plugin.h"
 #include "../core/bbs.h"
 #include "../core/ax25.h"
@@ -535,11 +537,8 @@ void tick(uint32_t now) {
     g->eng.poll(now);
 
     Bbs& bbs = Bbs::instance();
-    // At the merge with lane A's 1.3.0-line.2: retire each slot's
-    // line.staffFails here once plat::since(now, line.staffAt) reaches
-    // BBS_BAN_WINDOW_MS (seam-a.md). F_NOSTAFF means nothing ever counts
-    // one on a radio line, so the field stays 0 until then; the tree this
-    // lane was built on (464952f) does not have it yet.
+    // line.h asks a producer to retire Line::staffFails from its own tick.
+    // Nothing to retire here: F_NOSTAFF returns before anything is counted.
     for (uint8_t i = 0; i < cfg().lines; ++i) {
         Slot& sl = g->slot[i];
         if (!sl.rxLen || !sl.line.open()) continue;
@@ -710,3 +709,5 @@ extern const Plugin kHamPlugin = {
     nullptr,                 // onRename
     nullptr,                 // listDone
 };
+
+#endif  // BBS_HAS_HAM
