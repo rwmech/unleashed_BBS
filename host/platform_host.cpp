@@ -275,12 +275,29 @@ int8_t wifiRssi() {
     return static_cast<int8_t>(g_hostRssi);
 }
 
+// hostNetUp: is there a network (1.3.0). BBS_HOST_NET=up=<ms> brings it up
+// that long after the start and BBS_HOST_NET=never never does; unset, it is
+// there from the start. Loopback itself cannot be taken away, so a listener
+// that is open answers whatever this says: what follows it is the wait in
+// main_host.cpp, the addresses the board reports, its router and its name
+// lookups.
+bool hostNetUp() {
+    static const long at = []() -> long {
+        const char* e = getenv("BBS_HOST_NET");
+        if (!e || !*e) return 0;
+        return !strncmp(e, "up=", 3) ? atol(e + 3) : -1;
+    }();
+    static const uint32_t from = millis();      // the PC's clock runs from its own start, so from the first look
+    return at >= 0 && since(millis(), from) >= static_cast<uint32_t>(at);
+}
+
 // netInfo: the host has no radio, so the system screen shows the dashes.
 // BBS_HOST_SSID plays a board joined to that network, which is what a board
 // on the compiled-in secrets.h fallback looks like to CONFIG wifi: on a
 // network, with none named in system.cfg.
 NetInfo netInfo() {
     NetInfo n;
+    if (!hostNetUp()) return n;
     const char* ssid = getenv("BBS_HOST_SSID");
     if (ssid && *ssid) {
         snprintf(n.ssid, sizeof(n.ssid), "%.32s", ssid);
@@ -383,7 +400,7 @@ struct HostGw {
 const HostGw& hostGw() { static const HostGw g; return g; }
 }  // namespace
 
-uint32_t gatewayIp() { return hostGw().addr; }
+uint32_t gatewayIp() { return hostNetUp() ? hostGw().addr : 0; }
 uint16_t hostGatewayPort() { return hostGw().port; }
 
 // BBS_HOST_SSDP is the stand-in router's SSDP port. Unset means 1900, which
@@ -410,6 +427,7 @@ EthInfo ethInfo() {
     const char* v = getenv("BBS_HOST_ETH");
     if (v && !strcmp(v, "off")) return i;
     i.started = true;
+    if (!hostNetUp()) return i;                       // no cable yet
     if (v && !strcmp(v, "nolink")) return i;
     i.link = true;
     i.full = true;
@@ -704,7 +722,7 @@ void hostIoRead() {
 
 bool hostNoDns() {
     hostIoRead();
-    return g_ioNoDns.load();
+    return g_ioNoDns.load() || !hostNetUp();
 }
 
 void hostRounds(uint32_t rounds) {

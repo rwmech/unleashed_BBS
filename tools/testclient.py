@@ -23943,6 +23943,137 @@ def test_serial_line_local():
     return ok
 
 
+def nonet_env(up):
+    """A board whose network comes up at `up` ms of its own clock, or never
+    (None). Always on the fast clock: the wait is the subject here, not its
+    length, and 15 s of grace is under 4 s this way."""
+    env = {"BBS_HOST_NET": f"up={up}" if up is not None else "never"}
+    if fast_clock() == 1:
+        env["BBS_FAST_TIMERS"] = "4"
+    return env
+
+
+def nonet_refused(port):
+    """Nothing is listening there: the board has not started."""
+    try:
+        socket.create_connection((HOST, port), timeout=2).close()
+        return False
+    except OSError:
+        return True
+
+
+def test_nonet_serial():
+    """A board with a serial caller line starts without a network (1.3.0).
+
+    It waited for Wi-Fi or Ethernet for ever, so a terminal wired to a board
+    with no router near it got nothing. The caller logs in with the network
+    still down, is still on when it comes up, telnet logs in after, and the
+    directory hears from the board at once rather than at the end of the
+    back-off its failed rounds have reached. Catches: with nonet::decide
+    never saying Without (the start as it was) the board starts only when the
+    network comes, and "all with no network" fails; without
+    announce::networkUp the heartbeat check does."""
+    print("No network: the serial line does not wait for one")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    port, dport = PORT + 4440, PORT + 4441
+    d = NudgeDirectory(dport)
+    proc, tmp, master, slave = serial_line_board(
+        port, {("plugin:serial", "line_idle"): "10",
+               ("plugin:announce", "enabled"): "yes",
+               ("plugin:announce", "servers"): f"http://localhost:{dport}/announce",
+               ("plugin:announce", "interval"): "60"},
+        env_extra=nonet_env(112000))
+    ok = True
+    try:
+        time.sleep(1.0)
+        ok &= check("the network gets its grace first: nothing answers yet", nonet_refused(port))
+        log = copy_log(tmp, "caller line on node", 12)
+        m = re.search(r"no network after (\d+) s; starting", log)
+        ok &= check("then the board starts without it, after 15 s of its clock",
+                    m is not None and 15 <= int(m.group(1)) <= 17)
+        t = PtyCaller(master)
+        ok &= check("the terminal gets its line", serial_call(t))
+        ok &= check("and logs in", login(t, "OffGrid"))
+        ok &= check("all with no network", "the network is up" not in copy_text(tmp) and not d.posts)
+        ok &= check("the network comes up later",
+                    "the network is up; starting its services" in copy_log(tmp, "the network is up", 30))
+        # Rounds failed at 15, 45 and 105 s: the next would be at 225.
+        first = d.wait_post(0, 4)
+        ok &= check("the directory hears at once", first is not None and first[1] == 200)
+        t.buf.clear()
+        t.send(b"time\r")
+        ok &= check("the terminal is still on, and at its prompt", t.wait_for(b"Main", 6))
+        c = Caller(ansi=True, port=port)
+        ok &= check("and telnet logs in", c.wait_for(b"Enter your handle", 12) and login(c, "OnGrid"))
+        c.close()
+        t.close()
+    finally:
+        serial_line_stop(proc, tmp, master, slave)
+        d.close()
+    return ok
+
+
+def test_nonet_radio():
+    """The same with a TNC (1.3.0): a station logs in on a board with no
+    network, stays on when one comes, and telnet logs in after. Catch: with
+    the start as it was, the board never opens the TNC."""
+    print("No network: packet radio does not wait for one")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    port = PORT + 4440
+    tnc, tmp, proc = ham_board(port, env=nonet_env(100000))
+    ok = True
+    try:
+        ok &= check("the board opens the TNC with no network", tnc.connected() and tnc.kiss_on
+                    and "starting for the serial or radio line" in copy_text(tmp))
+        st = tnc.station("N0CALL-7")
+        ok &= check("a station connects and is in", st.connect() and st.expect(b"Main:", 25))
+        ok &= check("before there is a network", "the network is up" not in copy_text(tmp))
+        end = time.time() + 30
+        while time.time() < end and "the network is up" not in copy_text(tmp):
+            tnc.pump(0.2)
+        ok &= check("the network comes up later", "the network is up" in copy_text(tmp))
+        st.take()
+        st.send(b"time\r")
+        ok &= check("the station is still on", st.expect(b"Main:", 20))
+        c = Caller(ansi=True, port=port)
+        ok &= check("and telnet logs in", c.wait_for(b"Enter your handle", 12) and login(c, "OnGrid"))
+        c.close()
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_nonet_wait():
+    """A board with neither line waits for its network as it always has
+    (1.3.0), however long; and with a caller line but the network there, it
+    starts at once. Coverage: both pass on the start as it was."""
+    print("No network: any other board still waits")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    port = PORT + 4440
+    tmp = copy_data()
+    cfg = tmp / "data" / "user" / "system.cfg"
+    # Enabled, and the bridge: a serial device needs a caller from the network.
+    cfg.write_text(cfg_with(cfg.read_text(), {("plugin:serial", "enabled"): "yes",
+                                              ("plugin:serial", "mode"): "bridge"}))
+    proc = start_copy(tmp, (str(port),), env_extra=nonet_env(32000))
+    try:
+        time.sleep(6.5)                                    # 26 s of its clock
+        ok = check("past the grace it has not started", nonet_refused(port)
+                   and "no network after" not in copy_text(tmp))
+        ok &= check("it starts when the network comes", f"listening on {port}," in copy_log(tmp, "listening on", 8))
+        ok &= check("as always, with nothing said about it", "network is up" not in copy_text(tmp))
+    finally:
+        stop_copy(proc, tmp)
+    return ok
+
+
 def test_ham_beside_serial():
     """The radio beside the serial caller line, and through a CONFIG save (1.3.0).
 
@@ -24363,10 +24494,10 @@ GROUPS = {
     "portmap":   ["portmap"],
     # Packet radio (1.3.0): each test runs tools/fake_tnc.py and a board copy
     # pointed at it with BBS_HOST_TNC. None of them touches the harness board.
-    "ham":       ["ham_"],
+    "ham":       ["ham_", "nonet_radio"],
     # The network stack (1.3.0): every way a call ends early gives its socket
     # back, and SYS's own count of them. Runs on SSH profiles too.
-    "net":       ["sockets_"],
+    "net":       ["sockets_", "nonet_"],
 }
 
 
@@ -24472,6 +24603,7 @@ ORDER_NAMES = [
     "test_ham_pass_refused_save", "test_ham_beside_serial",
     "test_serial", "test_serial_line", "test_serial_line_dcd", "test_serial_line_local", "test_serial_line_xoff",
     "test_serial_line_staff_count",
+    "test_nonet_serial", "test_nonet_radio", "test_nonet_wait",
     "test_motd", "test_idle_login", "test_busy",
     "test_screens", "test_exit_screen", "test_welcome_connecting", "test_paced_chatin",
     "test_seeded_screens_follow",

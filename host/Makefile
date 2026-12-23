@@ -323,6 +323,12 @@ test_improv: test_improv.cpp ../src/core/improv.cpp ../src/core/improv.h
 test_recovery: test_recovery.cpp ../src/core/recovery.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ test_recovery.cpp
 
+# Starting without a network (1.3.0): the grace at its boundary, what holds an
+# early start back, and which system.cfg lines count as a stream line. The
+# ESP32 half (src/main.cpp) cannot be built here, so its decision is.
+test_nonet: test_nonet.cpp ../src/core/nonet.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ test_nonet.cpp
+
 # The sysop page's rules (1.1.0): the rate limits at every boundary, the
 # notes file's lines read back or refused whole, and the bus queue keeping a
 # ring through a burst of other messages.
@@ -419,7 +425,7 @@ formats:
 	@python3 ../tools/check_formats.py --self-test
 	@python3 ../tools/check_formats.py ../src
 
-test: licence formats test_theme test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_camera test_photos_cfg test_sshlink test_skin test_panel_photo test_bans test_ax25
+test: licence formats test_theme test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_nonet test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_camera test_photos_cfg test_sshlink test_skin test_panel_photo test_bans test_ax25
 	./test_theme
 	./test_link
 	./test_ax25
@@ -432,6 +438,7 @@ test: licence formats test_theme test_link test_xmodem test_wrap test_forums_ptr
 	./test_codes
 	./test_improv
 	./test_recovery
+	./test_nonet
 	./test_ring
 	./test_tzones
 	./test_cardnames
@@ -448,6 +455,6 @@ test: licence formats test_theme test_link test_xmodem test_wrap test_forums_ptr
 clean:
 	rm -rf wolfobj libwolfssh_host.a ssh_call test_sshlink
 	rm -f tjpgd.o tjpgd_san.o test_skin test_panel_photo
-	rm -f bbs_host bbs_host_s3 bbs_host_ws43b bbs_host_fncam bbs_host_espcam bbs_host_ws2 bbs_host_wseth bbs_host_mf35 bbs_host_mf35v2 bbs_host_g4848 bbs_host_ext linkpeer test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_bans test_camera test_photos_cfg test_ax25
+	rm -f bbs_host bbs_host_s3 bbs_host_ws43b bbs_host_fncam bbs_host_espcam bbs_host_ws2 bbs_host_wseth bbs_host_mf35 bbs_host_mf35v2 bbs_host_g4848 bbs_host_ext linkpeer test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_nonet test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_bans test_camera test_photos_cfg test_ax25
 
 .PHONY: clean test licence formats FORCE mbedtls-check

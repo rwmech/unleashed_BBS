@@ -167,6 +167,10 @@ marks the call `radio`.
 
 ## Things to know
 
+- **No router needed.** With a call and at least one line set, the board gives
+  Wi-Fi 15 seconds at power-up and then starts without it, so it can live at a
+  hilltop site. Telnet, the clock (NTP) and the rest follow if a network ever
+  joins; until then dates show as `--`.
 - **AX.25 has no authentication.** Once a radio caller is logged in, anybody
   who sends a SABM from their call resets the link, and the session stays on
   (that is what a SABM on a live link means), so they can type into it. The

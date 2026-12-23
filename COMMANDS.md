@@ -849,6 +849,11 @@ line_idle = 10        ; minutes with no key before the line hangs up (1 to 60)
 line_local = auto     ; yes, no, or auto: the board's own network only when line_hangup is idle
 ```
 
+- **No network needed.** With this line on (or packet radio, `CONFIG
+  hamradio` with a call and at least one line) the board gives Wi-Fi or
+  Ethernet 15 seconds at power-up and then starts without it. A network that
+  joins later is picked up as it comes. Until one has, the clock is not set,
+  so dates show as `--`. Any other board waits for its network, as before.
 - **How a call starts and ends.** `idle`: the first key on a quiet line
   answers it (that key is not passed on), and the idle limit or a logoff
   ends it. `dcd`: the line answers while the pin's signal is active (a

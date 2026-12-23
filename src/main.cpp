@@ -9,14 +9,16 @@
  *
  * Purpose:      ESP32 entry point. NVS, LittleFS at /fs, system.cfg, Wi-Fi
  *                  station, then NTP + mDNS once online, then the BBS loop
+ *                  (without waiting for the network where a serial or radio
+ *                  line is set, core/nonet)
  *                  pinned to core 1 (Wi-Fi runs on core 0), under the task
  *                  watchdog. The BOOT-hold watch and the last good network
  *                  (core/recovery) are polled from here.
  *
  * Interfaces:   app_main()
  *
- * Depends on:   core/bbs, core/sysconfig, core/recovery, platform,
- *                  include/secrets.h
+ * Depends on:   core/bbs, core/sysconfig, core/recovery, core/nonet,
+ *                  platform, include/secrets.h
  *
  * Libraries:    ESP-IDF (esp_wifi, esp_netif, esp_event, nvs_flash, lwip
  *                  esp_sntp), joltwallet/littlefs, espressif/mdns
@@ -51,6 +53,7 @@
 #include "core/sysconfig.h"
 #include "core/plugin.h"
 #include "platform/platform.h"
+#include "plugins/announce.h"
 
 // secrets.h is optional now. A developer's build may carry a network in it
 // as a fallback; a published binary has none, and is told where to go by
@@ -60,6 +63,7 @@
 // The rule lives in core/netfallback.h, shared with core/recovery, so the
 // factory reset's console line and the network dialled here cannot disagree.
 #include "core/netfallback.h"
+#include "core/nonet.h"          // starting without a network, for a stream line (1.3.0)
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -656,7 +660,10 @@ void sendUrl(uint8_t cmd) {
 // That spin blocks the BBS loop, and it is only reached while the station
 // is part way through a connect, which is to say off the network, which is
 // to say with no callers on it to stall. A board that is up disconnects at
-// once and set_config takes the first time.
+// once and set_config takes the first time. The exception is a board started
+// without a network (1.3.0, core/nonet.h) with a radio or serial caller on:
+// the last-good fallback takes fbStep there instead, and what is left is
+// somebody at the USB port setting a network with Improv.
 bool switchTo(const char* ssid, const char* pass) {
     s_hold = true;
     esp_wifi_disconnect();
@@ -915,12 +922,25 @@ void poll() {
 // ---------------------------------------------------------------------------
 static bool s_upSeen = false;
 
-#ifdef BBS_HAS_ETH
+// s_running: the BBS loop has begun, so a wait in here is a wait for every
+// caller. Until 1.3.0 that meant the network was up too; a board started
+// without one (core/nonet.h) has a radio or serial caller on it while Wi-Fi
+// is still dialling.
+static bool s_running = false;
+
 // The fallback's switch, a pass at a time (wifiWatch). s_fbAt is when it
 // began, 0 none. s_hold is held throughout, so the disconnect handler
 // does not redial the network being replaced.
+#ifdef BBS_HAS_ETH
 static char     s_fbSsid[33];
 static char     s_fbPass[65];
+#else
+// Improv's own "network to go back to", rather than 98 bytes of static DRAM
+// for a switch that happens once a boot at most. Nothing else is in it: it
+// is written only as a trial starts, and a trial ends the switch (fbStep).
+static char (&s_fbSsid)[33] = imp::g_oldSsid;
+static char (&s_fbPass)[65] = imp::g_oldPass;
+#endif
 static uint32_t s_fbAt = 0;
 
 static void fbBegin() {
@@ -939,7 +959,7 @@ static bool fbStep() {
     // the network being provisioned.
     if (imp::g_trial || imp::g_scanning) {
         s_fbAt = 0;
-        ESP_LOGW(TAG, "wifi: going back to \"%s\" given up; Improv has the radio", s_fbSsid);
+        ESP_LOGW(TAG, "wifi: going back to the last good network given up; Improv has the radio");
         return false;
     }
     const esp_err_t e = wifiUse(s_fbSsid, s_fbPass);
@@ -953,10 +973,13 @@ static bool fbStep() {
     // when set_config refused or the 5 s ran out): fbBegin's disconnect was
     // swallowed under s_hold, so nothing else would. Never while the wire
     // holds Wi-Fi down (wifi_with_ethernet = no, the wire back mid-step).
+#ifdef BBS_HAS_ETH
     if (s_ssid[0] && !s_ethHold) esp_wifi_connect();
+#else
+    if (s_ssid[0]) esp_wifi_connect();
+#endif
     return false;
 }
-#endif
 
 static void wifiWatch() {
 #ifdef BBS_HAS_ETH
@@ -1001,8 +1024,16 @@ static void wifiWatch() {
     if (fbStep()) return;
     if (recovery::wifiDue(plat::millis(), up, busy, s_ssid, s_fbSsid, s_fbPass)) fbBegin();
 #else
+    // With the loop running (a board started without a network, 1.3.0) the
+    // same, because switchTo's spin would stall a radio or serial caller for
+    // up to 5 s. Before that nobody is on, and it goes as it always has.
+    if (fbStep()) return;
     char ssid[33], pass[65];
-    if (recovery::wifiDue(plat::millis(), up, busy, s_ssid, ssid, pass)) imp::switchTo(ssid, pass);
+    if (!recovery::wifiDue(plat::millis(), up, busy, s_ssid, ssid, pass)) return;
+    if (!s_running) { imp::switchTo(ssid, pass); return; }
+    memcpy(s_fbSsid, ssid, sizeof(ssid));
+    memcpy(s_fbPass, pass, sizeof(pass));
+    fbBegin();
 #endif
 }
 
@@ -1119,24 +1150,67 @@ static void ethWatch() {
 #endif
 
 // ---------------------------------------------------------------------------
+// sayNoNetwork: somebody may open the monitor long after boot, so the one
+// line that says what to do is repeated rather than scrolled away. Every 30 s
+// while the board waits on it; every 5 minutes on one that runs without.
+// ---------------------------------------------------------------------------
+static void sayNoNetwork(uint32_t& told, uint32_t everyMs) {
+    if (s_ssid[0] || plat::since(plat::millis(), told) < everyMs) return;
+    told = plat::millis();
+    plat::log("wifi: no network set; waiting for Improv on this port");
+}
+
+// sshAdvertise: SSH's own port (1.1.2), advertised once it is really
+// listening, so an SSH client that browses for _ssh._tcp never finds a dead
+// one. After netServicesStart and Bbs::begin both, whichever was last.
+static void sshAdvertise(const Bbs& bbs) {
+#if BBS_HAS_SSH
+    if (bbs.sshPort()) {
+        mdns_service_add(BBS_NAME, "_ssh", "_tcp", bbs.sshPort(), nullptr, 0);
+        ESP_LOGI(TAG, "mdns: _ssh._tcp port %u", static_cast<unsigned>(bbs.sshPort()));
+    }
+#else
+    (void)bbs;
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // bbsTask: waits for the network, answering Improv meanwhile, then runs the
-// scheduler forever
+// scheduler forever.
+//
+// A board with a serial caller line or a TNC does not need one to have
+// callers (1.3.0, core/nonet.h): after nonet::kGraceMs it starts without, and
+// online stays false until the loop below sees the network and starts SNTP
+// and mDNS. Everything else is as it is on a board whose Wi-Fi dropped a
+// moment after it started, which has always been a state it runs in: the
+// listeners are bound to every interface and need no address, announce and
+// portmap try again, the link waits for its channel, and the radio is
+// started (wifiStart) before this task, which the SSH host keys' random
+// numbers and ESP-NOW both rest on.
 // ---------------------------------------------------------------------------
 static void bbsTask(void*) {
     uint32_t told = plat::millis();
-    while (!imp::up()) {
+    const uint32_t from = told;
+    int8_t stream = -1;                  // a stream line is set: not asked yet
+    bool online = true;
+    for (;;) {
+        const uint32_t waited = plat::since(plat::millis(), from);
+        // Read once, and only on a board still waiting after the grace, so
+        // one that has a network never opens the file for this.
+        if (stream < 0 && waited >= nonet::kGraceMs && !imp::up())
+            stream = nonet::configured([](const char* name, plugins::KeyFn fn, void* ctx) {
+                plugins::forEachKey(plugins::indexOf(name), fn, ctx);
+            }) ? 1 : 0;
+        const bool busy = recovery::bootWatching() || imp::g_trial || imp::g_scanning;
+        const nonet::Step step = nonet::decide(imp::up(), stream == 1, busy, waited);
+        if (step != nonet::Step::Wait) { online = step == nonet::Step::Online; break; }
         imp::poll();
         wifiWatch();
 #ifdef BBS_HAS_ETH
         ethWatch();
 #endif
         recovery::bootPoll(plat::millis());
-        // Somebody may open the monitor long after boot, so the one line
-        // that says what to do is repeated rather than scrolled away.
-        if (!s_ssid[0] && plat::millis() - told >= 30000) {
-            told = plat::millis();
-            plat::log("wifi: no network set; waiting for Improv on this port");
-        }
+        sayNoNetwork(told, 30000);
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     imp::poll();         // the join, said now rather than after the plugins start
@@ -1145,19 +1219,16 @@ static void bbsTask(void*) {
     ethWatch();
 #endif
     recovery::bootPoll(plat::millis());
-    netServicesStart();
+    if (online) netServicesStart();
+    else plat::log("net: no network after %u s; starting for the serial or radio line, "
+                   "the network when it comes",
+                   static_cast<unsigned>(plat::since(plat::millis(), from) / 1000));
     Bbs& bbs = Bbs::instance();
     while (!bbs.begin(s_port)) vTaskDelay(pdMS_TO_TICKS(1000));
-#if BBS_HAS_SSH
-    // SSH's own port (1.1.2), advertised once it is really listening, so an
-    // SSH client that browses for _ssh._tcp never finds a dead one.
-    if (bbs.sshPort()) {
-        mdns_service_add(BBS_NAME, "_ssh", "_tcp", bbs.sshPort(), nullptr, 0);
-        ESP_LOGI(TAG, "mdns: _ssh._tcp port %u", static_cast<unsigned>(bbs.sshPort()));
-    }
-#endif
+    if (online) sshAdvertise(bbs);
     recovery::bootPoll(plat::millis());
     plugins::begin(bbs);
+    s_running = true;
 
     // A second on the LED once the line is genuinely open. Wi-Fi being up is
     // not the same as the board being ready, and without a sign the only way
@@ -1195,6 +1266,17 @@ static void bbsTask(void*) {
 #ifdef BBS_HAS_ETH
         ethWatch();      // plain reads; the radio only when the interface changes
 #endif
+        // The network, on a board that started without it (1.3.0). Once a
+        // boot: from here it comes and goes as on any other.
+        if (!online) {
+            if (imp::up()) {
+                online = true;
+                plat::log("net: the network is up; starting its services");
+                netServicesStart();
+                sshAdvertise(bbs);
+                announce::networkUp(plat::millis());
+            } else sayNoNetwork(told, 300000);
+        }
         recovery::bootPoll(plat::millis());   // one comparison once the watch is over
         esp_task_wdt_reset();
 #ifdef BBS_WDT_TEST

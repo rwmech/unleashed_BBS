@@ -38,4 +38,8 @@
 
 namespace announce {
 uint8_t sockets();          // 1 while a post's socket is open, else 0
+// networkUp: the network has come to a board that started without one
+// (1.3.0): the next heartbeat now, not at the end of a back-off that can
+// have reached 16 minutes. Nothing while the plugin is not running.
+void networkUp(uint32_t now);
 }

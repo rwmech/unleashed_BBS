@@ -41,6 +41,8 @@
 #include "core/recovery.h"
 #include "core/sysconfig.h"
 #include "core/plugin.h"
+#include "core/nonet.h"
+#include "plugins/announce.h"
 #include "platform/platform.h"
 #include <csignal>
 #include <cstdlib>
@@ -54,6 +56,7 @@ void hostSetFsBase(const char* path);
 void hostSetStack(const uint8_t* lo, size_t len);
 void hostSetArgv(char* const* argv);
 uint32_t hostClockFactor();
+namespace plat { bool hostNetUp(); }
 
 namespace {
 
@@ -130,14 +133,39 @@ constexpr size_t kHostStack = 256 * 1024;
 
 uint16_t g_port = BBS_PORT;
 
-// bbsThread: what the board's bbsTask does once the network is up. begin()
-// and the plugins' start() run here, as they run on the BBS task there, so
-// their depth is counted too.
+// bbsThread: what the board's bbsTask does. begin() and the plugins' start()
+// run here, as they run on the BBS task there, so their depth is counted too.
+// The wait for the network is main.cpp's, step for step, with the decision
+// itself shared (core/nonet.h); BBS_HOST_NET plays the network
+// (hostNetUp), and without it the board starts at once, as it always has.
 void* bbsThread(void*) {
+    const uint32_t from = plat::millis();
+    int8_t stream = -1;
+    bool online = true;
+    for (;;) {
+        const uint32_t waited = plat::since(plat::millis(), from);
+        if (stream < 0 && waited >= nonet::kGraceMs && !plat::hostNetUp())
+            stream = nonet::configured([](const char* name, plugins::KeyFn fn, void* ctx) {
+                plugins::forEachKey(plugins::indexOf(name), fn, ctx);
+            }) ? 1 : 0;
+        const nonet::Step step = nonet::decide(plat::hostNetUp(), stream == 1, false, waited);
+        if (step != nonet::Step::Wait) { online = step == nonet::Step::Online; break; }
+        usleep(20000);
+    }
+    if (!online) plat::log("net: no network after %u s; starting for the serial or radio line, "
+                           "the network when it comes",
+                           static_cast<unsigned>(plat::since(plat::millis(), from) / 1000));
     Bbs& bbs = Bbs::instance();
     if (!bbs.begin(g_port)) exit(1);
     plugins::begin(bbs);
-    for (;;) bbs.tick();
+    for (;;) {
+        bbs.tick();
+        if (!online && plat::hostNetUp()) {
+            online = true;
+            plat::log("net: the network is up; starting its services");
+            announce::networkUp(plat::millis());
+        }
+    }
     return nullptr;
 }
 

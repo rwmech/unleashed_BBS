@@ -1777,6 +1777,16 @@ void setting(const char* key, char* out, size_t n) {
 // window, which would read as a leak (the code review).
 uint8_t announce::sockets() { return g_fd >= 0 ? 1 : 0; }
 
+// A round already going is left to finish; with the back-off gone, one that
+// failed for want of the network is followed by another in 30 s. The old
+// lookup's failure is forgotten too, or the round now would give up on it
+// before the new lookup had answered.
+void announce::networkUp(uint32_t now) {
+    g_backoff = 0;
+    for (uint8_t i = 0; i < g_count; ++i) g_servers[i].lookupFailed = false;
+    if (g_nextRun) g_nextRun = now ? now : 1;
+}
+
 extern const Plugin kAnnouncePlugin = {
     // off until somebody switches it on: this is the one thing that talks out
     { kName, "Directory listing", "1.0", 0, 0, PF_CORE, PlugLevel::Sysop, PlugLevel::Sysop, PlugLevel::Sysop },
