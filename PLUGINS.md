@@ -43,6 +43,7 @@ greeting = howdy     ; the plugin's own keys
 - `PF_EARLY` starts a plugin before the ones without it. It exists for a plugin that provides something another plugin's requirements are checked against: `sd` mounts the card, and whether a `PF_SD` plugin may start is decided by whether a card is mounted. Leaving that to the order of the registry table would work and would be invisible, which is the kind of dependency that survives until somebody tidies the list alphabetically.
 - `PF_FAST` (1.1.0) calls the plugin's `tick` every 20 ms (`BBS_PLUGIN_FAST_MS`) instead of every 250, for a plugin that draws something that moves: the lights, at fifty frames a second. A flag rather than a new hook, because a hook is a field appended to every descriptor in the tree and this is the same hook called more often. `tick` still must never block.
 - `PF_KEEP` (1.3.0) leaves the plugin running through a save of somebody else's page, a core page or a restore; only a change to its own section restarts it. For a plugin that reads no core setting and whose restart costs people their calls: `hamradio` is the one that has it.
+- `PF_OWNCFG` (1.3.0) says the plugin reads none of the core's settings (`syscfg::get()`) as it starts, so a save of a core `CONFIG` page leaves it running, callers inside it and all. Without it a core save stops and starts the plugin, which is the safe default. A change to its own section, a save of `CONFIG sd` or a restore restarts it either way.
 
 Staff can see the state of every plugin with `PLUGINS`:
 

@@ -3492,7 +3492,7 @@ extern const Plugin kFilesPlugin = {
     // PF_SD: the files are on the card, so this does not start without one.
     // PF_ON so a sysop who adds an area to system.cfg gets it on the next
     // reload rather than having to switch the plugin on as well.
-    { kName, "File areas", "1.0", 0, 0, PF_CORE | PF_SD | PF_ON,
+    { kName, "File areas", "1.0", 0, 0, PF_CORE | PF_SD | PF_ON | PF_OWNCFG,
       PlugLevel::All, PlugLevel::Staff, PlugLevel::Sysop },
     start,
     stop,

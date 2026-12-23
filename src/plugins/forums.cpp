@@ -3826,7 +3826,7 @@ const Plugin kForumsPlugin = {
     "0.1",
     0,                        // heapBytes
     64u * 1024u,              // storageBytes: room for an index to grow into
-    PF_CORE | PF_SD | PF_FAST, // not PF_ON: a sysop turns the boards on; PF_FAST for the walks (1.1.2)
+    PF_CORE | PF_SD | PF_FAST | PF_OWNCFG, // not PF_ON: a sysop turns the boards on; PF_FAST for the walks (1.1.2)
     PlugLevel::All,           // read
     PlugLevel::Users,         // write: posting wants an account
     PlugLevel::Co1,           // admin

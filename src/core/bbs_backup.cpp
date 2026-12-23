@@ -831,7 +831,10 @@ void Bbs::dropCardJob() {
 void Bbs::serviceCard(uint32_t now) {
     // A restore that put system.cfg or a page live, from either door: the
     // plugins start again on it, as a CONFIG save makes them.
-    if (backup_.takeRestart()) restartPlugins();
+    if (backup_.takeRestart()) {
+        sysopLastLoad();          // users.txt replaced took sysop.last with it (ziparc)
+        restartPlugins();
+    }
 
     // A restore the sysop said Y to, waiting for the board to go quiet.
     serviceHold(now);
@@ -941,6 +944,9 @@ void Bbs::nightlyTick(uint32_t now) {
     if (stat(path, &st) == 0) return;             // made already tonight, before a restart
 
     uint32_t needKB = 0, freeKB = 0;
+    // Before the work, so a slow pass "in backup" on the console has its
+    // cause on the line above it: listing the files is a stat for each one.
+    plat::log("backup: nightly starting, %s", name);
     BackupService::Start r = backup_.cardBackup(dir, name, false, needKB, freeKB);
     if (r == BackupService::Start::Ok) {
         cardNightly_ = true;
