@@ -213,6 +213,16 @@ static void onNet(void*, esp_event_base_t base, int32_t id, void* data) {
         // GOT_IP branch below, and that is the hole the lag came back
         // through.
         noSleep();
+        // Which access point (1.3.0). Several can share a name, the board
+        // joins the strongest it hears at that moment and never moves again
+        // by itself, so a reboot can change the access point as well as clear
+        // the board. Without this line the two could not be told apart.
+        if (data) {
+            auto* c = static_cast<wifi_event_sta_connected_t*>(data);
+            ESP_LOGI(TAG, "joined access point %02x:%02x:%02x:%02x:%02x:%02x on channel %u",
+                     c->bssid[0], c->bssid[1], c->bssid[2], c->bssid[3], c->bssid[4], c->bssid[5],
+                     static_cast<unsigned>(c->channel));
+        }
 #ifdef BBS_HAS_ETH
         // The same hole for the redial's backoff (1.2.1-eth.3): reset here,
         // or a gap ratchets towards 5 minutes over days of AP blips.
