@@ -865,7 +865,8 @@ line_local = auto     ; yes, no, or auto: the board's own network only when line
   ends it. A modem's own words are not a key: `RING`, `OK`, `NO CARRIER` and
   the like leave the line alone, `CONNECT` answers it, and `NO CARRIER` on a
   line of its own ends the call (verbose codes, `ATV1`; a modem set to
-  numbers wants `dcd`). `dcd`: the line answers when the pin's signal goes
+  numbers wants `dcd`). Typing it ends nothing, and with `line_local = yes`,
+  a terminal rather than a modem, it is never looked for, pasted or not. `dcd`: the line answers when the pin's signal goes
   active (a modem's carrier, or a terminal's DTR on a null modem) and hangs
   up a fifth of a second after it drops, so a bounce ends nobody's call.
   After a logoff with the carrier still up, a key calls again. `dtr`: as `idle`, and the board holds its own DTR active

@@ -25265,6 +25265,43 @@ def test_serial_line_modem_words():
     return serial_test("a modem's own words", {"line_idle": "10"}, body)
 
 
+def test_serial_line_no_carrier():
+    """Whose NO CARRIER it is (1.3.0). A modem says it in one burst; a caller
+    whose terminal sends CR LF for Enter types it, and was hung up for it
+    ("carrier lost"). And line_local = yes says a terminal is wired there, so
+    a paste is a paste. A catch, both; the modem's burst still ends the call
+    on an idle hang-up with no line_local set."""
+    def body(tmp, t, port, pin):
+        ok = check("the line answers", serial_call(t))
+        ok &= check("and logs in", login(t, "SerialTyped"))
+        t.pump(board_secs(2))
+        t.send(b"\r\n")
+        t.pump(0.3)
+        t.buf.clear()
+        for ch in b"NO CARRIER\r":
+            t.send(bytes([ch]))
+            t.pump(0.06)
+        ok &= check("typed after a CR LF, it is an unknown command",
+                    t.wait_for(b"Unknown command", 5) and "HANGUP" not in copy_log(tmp, "HANGUP", 0.5))
+        t.send(b"\r\nNO CARRIER\r\n")
+        ok &= check("in a modem's burst, it ends the call",
+                    "HANGUP (carrier lost)" in copy_log(tmp, "HANGUP (carrier lost)", 5))
+        return ok
+
+    def local(tmp, t, port, pin):
+        ok = check("the line answers", serial_call(t))
+        ok &= check("and logs in", login(t, "SerialPasted"))
+        t.pump(board_secs(2))
+        t.buf.clear()
+        t.send(b"\r\nNO CARRIER\r\n")
+        ok &= check("pasted on a line that is a terminal, it is an unknown command",
+                    t.wait_for(b"Unknown command", 5) and "HANGUP" not in copy_log(tmp, "HANGUP", 0.5))
+        return ok
+    ok = serial_test("NO CARRIER, typed and said", {"line_idle": "10"}, body)
+    return serial_test("NO CARRIER, pasted at a terminal",
+                       {"line_idle": "10", "line_local": "yes"}, local) and ok
+
+
 def test_serial_line_carrier_bounce():
     """Carrier detect that bounces, and one that stays up (1.3.0). One low
     reading of the pin ended the call; four in a row, a fifth of a second, do
@@ -26197,7 +26234,7 @@ ORDER_NAMES = [
     "test_serial_line_modem_words", "test_serial_line_carrier_bounce", "test_serial_line_seven_bits",
     "test_serial_line_slow_login", "test_serial_line_dtr_released", "test_serial_line_staff_idle",
     "test_serial_line_locked_question",
-    "test_serial_line_pause_room", "test_serial_line_refused_once", "test_serial_set_until_start",
+    "test_serial_line_no_carrier", "test_serial_line_pause_room", "test_serial_line_refused_once", "test_serial_set_until_start",
     "test_motd", "test_idle_login", "test_busy",
     "test_cosysop_keeps_strikes",
     "test_screens", "test_exit_screen", "test_welcome_connecting", "test_paced_chatin",
