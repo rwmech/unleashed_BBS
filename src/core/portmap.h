@@ -310,11 +310,18 @@ enum class Why : uint8_t {
     NoNetwork,   // no address yet, or no default gateway to ask
     NoAnswer,    // asked in both protocols, the gateway said nothing
     Refused,     // the gateway answered and said no (feature off, or quota)
-    GatewayBusy, // the gateway has no address of its own, or no room
+    GatewayBusy, // the gateway has no address of its own
     Carrier,     // mapped, but the outside address is a private one
     Behind,      // PCP says there is another NAT between here and it
     NoSocket,    // the socket budget had nothing spare
     Lapsed,      // a mapping was held and the renewals stopped working
+    // 1.3.0. The first two used to read as NoAnswer about a router that had
+    // answered, and the last two as GatewayBusy, whose words are about a
+    // router with no address of its own.
+    NoService,   // answered UPnP, and offers no port forwarding
+    BadReply,    // answered, in a form this board will not or cannot use
+    Conflict,    // another rule in the router has that port (IGD 729)
+    Full,        // no room for another mapping
 };
 
 struct Status {

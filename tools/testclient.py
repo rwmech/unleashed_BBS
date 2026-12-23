@@ -12547,6 +12547,74 @@ def test_portmap_now():
     return check("PORTMAP NOW", ok)
 
 
+def test_portmap_now_both():
+    """PORTMAP NOW on NAT-PMP asks for the mapping AND the address (1.3.0).
+
+    They are two questions there, and NOW was one flag that whichever went
+    first spent. After a renewal the address goes first, so NOW read the
+    address again and never asked for the mapping. A 40 second lease puts a
+    renewal at 20, and NOW follows straight after it, so the next renewal is
+    far enough off that a second MAP can only be NOW's own."""
+    print("Port map: PORTMAP NOW on NAT-PMP asks both questions")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    port, udp = PORT + 4540, PORT + 4544
+    tmp, bproc, rproc, rlog = portmap_board(port, udp, proto="natpmp",
+                                            extra=("--max-life", "40"))
+    ok = True
+    try:
+        ok &= check("a mapping is held", portmap_wait(rlog, "for 40 s", 25))
+        s, on = copy_sysop("PmBoth", port)
+        ok &= check("elevated", on)
+        line = f"NAT-PMP map port {port} "
+        have = router_log(rlog).count(line)
+        ok &= check(f"it is renewed (had {have})",
+                    portmap_count(rlog, line, have + 1, board_secs(30)))
+        maps  = router_log(rlog).count(line)
+        addrs = router_log(rlog).count("NAT-PMP public address")
+        s.buf.clear()
+        s.send(b"portmap now\r")
+        ok &= check("NOW reads the outside address again",
+                    portmap_count(rlog, "NAT-PMP public address", addrs + 1, board_secs(8)))
+        ok &= check(f"and asks for the mapping again as well (had {maps})",
+                    portmap_count(rlog, line, maps + 1, board_secs(8)))
+        s.close()
+    finally:
+        router_stop(rproc, rlog)
+        stop_copy(bproc, tmp)
+    return check("PORTMAP NOW asks both", ok)
+
+
+def test_portmap_full():
+    """A router out of room says that, not that it has no address (1.3.0).
+
+    NAT-PMP's result 4 and PCP's 8 are "no resources". Both were given the
+    words for a router with no address of its own, over an outside address
+    the same page printed. Refused in both protocols' own numbers."""
+    print("Port map: a router with no room for another mapping")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    ok = True
+    for proto, code, port, udp in (("natpmp", 4, PORT + 4541, PORT + 4545),
+                                   ("pcp",    8, PORT + 4542, PORT + 4546)):
+        tmp, bproc, rproc, rlog = portmap_board(port, udp, proto=proto, fault="full")
+        try:
+            ok &= check(f"{proto}: refused with {code}",
+                        f"refused port {port}, result {code}" in
+                        copy_log(tmp, "refused port", board_secs(30)))
+            s, text = portmap_page(port, "PmFull")
+            ok &= check(f"{proto}: PORTMAP says it has no room",
+                        "no room for another mapping" in text
+                        and "address of its own" not in text)
+            s.close()
+        finally:
+            router_stop(rproc, rlog)
+            stop_copy(bproc, tmp)
+    return check("a full router", ok)
+
+
 def test_portmap_ssh_and_backup():
     """Both caller ports are mapped, and the backup window's never is (1.2.2).
 
@@ -12963,6 +13031,10 @@ def test_portmap_upnp_nosvc():
                     "/ctl/CommonIfCfg" not in router_log(rlog)
                     and "/ctl/L3F" not in router_log(rlog))
         s, text = portmap_page(port, "PmNoSvc")
+        # 1.3.0: the sysop's page said "no answer" about a router that had
+        # answered, while the console knew better.
+        ok &= check("PORTMAP says it answered and forwards nothing",
+                    "it forwards no ports" in text and "no answer" not in text)
         ok &= check("nothing is claimed as mapped", "mapped" not in text.lower())
         s.close()
     finally:
@@ -13008,6 +13080,8 @@ def test_portmap_upnp_ctl_crlf():
                     "/ctl/Evil" not in rl)
         ok &= check("and no action was posted at all", "HTTP POST" not in rl)
         s, text = portmap_page(port, "PmCrlf")
+        ok &= check("PORTMAP says the answer could not be used",
+                    "a form this board cannot use" in text and "no answer" not in text)
         ok &= check("nothing is claimed as mapped", "mapped" not in text.lower())
         s.close()
     finally:
@@ -13345,6 +13419,11 @@ def test_portmap_upnp_busy():
                     f"UPnP refused port {port}, result 729" in
                     copy_log(tmp, "UPnP refused port", board_secs(30)))
         s, text = portmap_page(port, "PmUBusy")
+        # 1.3.0: this read "your router has no address of its own", which is
+        # a different trouble with a different cure.
+        ok &= check("PORTMAP says another rule in the router has the port",
+                    "another rule in your router" in text
+                    and "address of its own" not in text)
         ok &= check("nothing is claimed as mapped", "mapped" not in text.lower())
         s.close()
     finally:
@@ -13440,7 +13519,7 @@ def test_portmap_upnp_huge_description():
     try:
         ok &= check("the description was fetched",
                     portmap_wait(rlog, "HTTP GET /rootDesc.xml", board_secs(30)))
-        copy_log(tmp, "no PCP or NAT-PMP", board_secs(35))
+        copy_log(tmp, "ran past", board_secs(20))
         ok &= check("no action was ever posted",
                     "HTTP POST" not in router_log(rlog))
         s, text = portmap_page(port, "PmHuge")
@@ -24441,7 +24520,7 @@ ORDER_NAMES = [
     "test_portmap_deaf", "test_portmap_refused", "test_portmap_carrier",
     "test_portmap_noaddr", "test_portmap_otherport", "test_portmap_lapse_keeps_port", "test_portmap_stranger",
     "test_portmap_renew", "test_portmap_reboot", "test_portmap_toggle",
-    "test_portmap_now", "test_portmap_ssh_and_backup", "test_portmap_rows",
+    "test_portmap_now", "test_portmap_now_both", "test_portmap_full", "test_portmap_ssh_and_backup", "test_portmap_rows",
     "test_portmap_rows_narrow", "test_portmap_no_lag",
     # UPnP IGD (1.2.2-portmap.3), the third protocol. Each one runs a
     # stand-in UPnP router and a board copy of its own; the two

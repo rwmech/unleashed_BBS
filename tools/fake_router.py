@@ -161,11 +161,13 @@ PCP_UNSUPP_VERSION = 1
 PCP_NOT_AUTHORIZED = 2
 PCP_UNSUPP_OPCODE = 4
 PCP_NETWORK_FAILURE = 7
+PCP_NO_RESOURCES = 8
 
 PMP_SUCCESS = 0
 PMP_UNSUPP_VERSION = 1
 PMP_NOT_AUTHORIZED = 2
 PMP_NETWORK_FAILURE = 3
+PMP_NO_RESOURCES = 4
 
 
 def log(msg):
@@ -239,6 +241,8 @@ class Router(object):
             return PCP_NOT_AUTHORIZED if pcp else PMP_NOT_AUTHORIZED
         if self.args.fault == "busy":
             return PCP_NETWORK_FAILURE if pcp else PMP_NETWORK_FAILURE
+        if self.args.fault == "full":
+            return PCP_NO_RESOURCES if pcp else PMP_NO_RESOURCES
         return 0
 
     # -- PCP, RFC 6887 ------------------------------------------------------
@@ -761,7 +765,7 @@ def main():
                    choices=["pcp", "natpmp", "unsupp", "unsupp2", "deaf", "upnp"],
                    help="which protocol this router speaks")
     p.add_argument("--fault", default="none",
-                   choices=["none", "refuse", "busy", "carrier", "noaddr",
+                   choices=["none", "refuse", "busy", "full", "carrier", "noaddr",
                             "otherport", "otherlapse", "reboot", "short", "godeaf",
                             "perm", "taken", "ppp", "ctlabs", "revorder",
                             "nosvc", "bigdesc", "hugedesc", "ctlname",
