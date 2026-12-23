@@ -57,6 +57,11 @@ inline uint32_t bit(uint8_t opt) { return opt < 32 ? (1UL << opt) : 0; }
 // ---------------------------------------------------------------------------
 void Telnet::reset() {
     enabled_ = true;
+    // A caller who hangs up in the middle of a transfer never gets to
+    // setBinary(false), and the next one on this node had their CR LF read
+    // as two line ends and a telnet Interrupt dropped (1.3.0).
+    binary_  = false;
+    wantBin_ = false;
     seenIac_ = false;
     lastCR_  = false;
     st_      = S_DATA;
@@ -174,8 +179,13 @@ void Telnet::onSubneg() {
     if (sbLen_ >= 5 && sb_[0] == O_NAWS) {
         uint16_t w = static_cast<uint16_t>((sb_[1] << 8) | sb_[2]);
         uint16_t h = static_cast<uint16_t>((sb_[3] << 8) | sb_[4]);
-        cols_ = static_cast<uint8_t>(w > 255 ? 255 : w);
-        rows_ = static_cast<uint8_t>(h > 255 ? 255 : h);
+        // 0 is "not known" (RFC 1073) and stays 0, which leaves the size as
+        // it was. Anything else is held to what the board can lay out, the
+        // same 20 x 5 an SSH pty is held to (sshd.cpp onResize): a stranger
+        // may send any 16 bits here, and a 1 column terminal is an underflow
+        // looking for somewhere to happen (1.3.0).
+        cols_ = static_cast<uint8_t>(!w ? 0 : w > 255 ? 255 : w < 20 ? 20 : w);
+        rows_ = static_cast<uint8_t>(!h ? 0 : h > 255 ? 255 : h < 5 ? 5 : h);
     }
 }
 

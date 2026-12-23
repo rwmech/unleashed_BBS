@@ -391,6 +391,15 @@ test_link: test_link.cpp ../src/core/link.cpp ../src/core/link.h ../src/core/lin
 test_ax25: test_ax25.cpp ../src/core/ax25.cpp ../src/core/ax25.h ../src/core/kiss.cpp ../src/core/kiss.h ../src/platform/platform.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ test_ax25.cpp ../src/core/ax25.cpp ../src/core/kiss.cpp
 
+# The parsers strangers can reach, fuzzed with fixed seeds (1.3.0): telnet,
+# detection, keys, inline codes, Improv, link frames and the zip reader.
+# Always under the sanitisers, which are what sees most of what it looks for.
+FUZZ_SRCS = $(addprefix ../src/core/,telnet.cpp detect.cpp editor.cpp codes.cpp fx.cpp term.cpp theme.cpp timeline.cpp \
+              improv.cpp link.cpp linkcrypto.cpp ziparc.cpp sysconfig.cpp clock.cpp) platform_host.cpp
+test_fuzz: test_fuzz.cpp $(FUZZ_SRCS) $(HDRS) $(MBED_LIB)
+	$(CXX) $(CXXFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer $(CPPFLAGS) \
+	    $(LDFLAGS) -o $@ test_fuzz.cpp $(FUZZ_SRCS) $(MBED_LIB) -lz -lpthread
+
 # A pretend door box for the host board's link (1.2.0): the peer end of the
 # same engine, over the host's UDP radio, so tools/testclient.py can pair a
 # device and send a caller through a door with no radio anywhere.
@@ -419,10 +428,11 @@ formats:
 	@python3 ../tools/check_formats.py --self-test
 	@python3 ../tools/check_formats.py ../src
 
-test: licence formats test_theme test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_camera test_photos_cfg test_sshlink test_skin test_panel_photo test_bans test_ax25
+test: licence formats test_theme test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_camera test_photos_cfg test_sshlink test_skin test_panel_photo test_bans test_ax25 test_fuzz
 	./test_theme
 	./test_link
 	./test_ax25
+	setarch $$(uname -m) -R ./test_fuzz
 	./test_skin
 	./test_panel_photo
 	./test_xmodem
@@ -448,6 +458,6 @@ test: licence formats test_theme test_link test_xmodem test_wrap test_forums_ptr
 clean:
 	rm -rf wolfobj libwolfssh_host.a ssh_call test_sshlink
 	rm -f tjpgd.o tjpgd_san.o test_skin test_panel_photo
-	rm -f bbs_host bbs_host_s3 bbs_host_ws43b bbs_host_fncam bbs_host_espcam bbs_host_ws2 bbs_host_wseth bbs_host_mf35 bbs_host_mf35v2 bbs_host_g4848 bbs_host_ext linkpeer test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_bans test_camera test_photos_cfg test_ax25
+	rm -f bbs_host bbs_host_s3 bbs_host_ws43b bbs_host_fncam bbs_host_espcam bbs_host_ws2 bbs_host_wseth bbs_host_mf35 bbs_host_mf35v2 bbs_host_g4848 bbs_host_ext linkpeer test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_bans test_camera test_photos_cfg test_ax25 test_fuzz
 
 .PHONY: clean test licence formats FORCE mbedtls-check
