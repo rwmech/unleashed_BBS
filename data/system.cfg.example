@@ -1,4 +1,5 @@
 # File:        data/system.cfg.example
+# Applies to versions: firmware 1.3.0
 # Description: Run-time settings for the BBS. Copy to data/system.cfg
 #              (git-ignored) for a fresh board: pio run -t flashall
 #              On a running board, change it through the backup zip
@@ -54,8 +55,9 @@ wifi_password =
 port = 6400
 
 # The S3 boards (1.1.2): SSH's own port, where the board speaks first, for
-# SyncTERM 1.9 and older. SSH works on port too for every other client.
-# 0 turns it off. Never port or backup_port. CONFIG network.
+# a client that waits to hear the server. SSH works on port too for the
+# rest. SyncTERM needs 1.10a or later on either port: 1.9 and older have no
+# cipher in common with the board. 0 turns it off. Never port or backup_port. CONFIG network.
 # ssh_port = 6422
 
 # The same boards (1.2.2): the most SSH callers at once, to keep the PSRAM
@@ -226,6 +228,27 @@ rx = 16
 tx = 17
 baud = 115200
 format = 8N1
+# mode = caller makes the port a caller line instead (1.3.0): a terminal or a
+# modem calls in on it, through a MAX3232-class level shifter. COMMANDS.md,
+# "The serial caller line", has these keys.
+mode = bridge              ; bridge, caller
+;line_node = 10            ; the node it takes, 1 to 10
+;line_hangup = idle        ; idle, dcd, dtr
+;line_pin = -1             ; dcd: carrier in. dtr: the board's DTR out
+;line_active = low         ; low, high
+;line_flow = none          ; none, xonxoff, rtscts
+;line_rts = -1
+;line_cts = -1
+;line_idle = 10            ; minutes with no key, 1 to 60
+;line_local = auto         ; auto, yes, no
+
+# Packet radio through a KISS TNC (1.3.0, HAM.md), on every board but the
+# ESP32-CAM. No calls are taken while lines is 0.
+[plugin:hamradio]
+enabled = no
+;call  = N0CALL            ; the station's own call
+;tnc   = kiss              ; kiss, kantronics, tnc2, custom
+;lines = 0                 ; caller lines kept for radio, 0 to 4
 
 # An SD card over SPI. On even without this section; a board with no card
 # carries on without one. The pins are the wiring page's.
@@ -244,7 +267,7 @@ nightly = no
 # Two strings of WS2812B pixels for a board in a case: a drive light and a
 # strip of ten. Off until switched on and given pins; -1 is no pin. Pins
 # 6-11 (flash) are refused, and the two cannot share a pin. Brightness is a
-# percentage, 1 to 30: the firmware reads anything higher as 30. Ten pixels
+# percentage, 1 to 100; CONFIG asks before it saves one over 30. Ten pixels
 # at full white draw about 600 mA, so give the strip its own 5 V supply.
 # COMMANDS.md describes every effect.
 [plugin:lights]
@@ -253,14 +276,15 @@ drive_pin    = -1          ; GPIO13 is a good choice
 drive_fx     = pc          ; pc, 1541, disk2, breathe, off
 drive_bright = 10
 strip_pin    = -1
-strip_fx     = nodes       ; nodes, hayes, blinken, scanner, c64, boing, vu, rainbow, manual, off
+strip_fx     = nodes       ; nodes, hayes, blinken, scanner, c64, boing, vu, rainbow, manual, off, wifi, switchboard
 strip_bright = 10
-# In manual mode, one line per pixel, led1 to led10: effect | colour
+strip_count  = 10          ; pixels on the strip, 1 to 16
+# In manual mode, one line per pixel, led1 to led16: effect | colour
 # led1       = sparkle | random
 
 # Staff access matrix. X = allowed, - = denied.
 # SYSOP always has everything; its column is there for reference.
-# Keep this section last: every line after [access] is a matrix row.
+# Every line after [access] is a matrix row until the next [section] line.
 #
 #   NODES      NODES list with IPs, IPs in LAST
 #   KICK       KICK n (only callers and lower staff levels)
@@ -272,7 +296,7 @@ strip_bright = 10
 #   HIDE       SHOW, HIDE, LURK
 #   NOLIMITS   no idle timeout, no call or daily limit
 #   DASH       DASH dashboard
-#   USERS      USERS manager, USER ADD/EDIT/DEL, private fields in INFO
+#   USERS      USERS manager, USER ADD/EDIT/DEL, private fields in WHOIS
 [access]
 # permission   SYSOP  CO1  CO2
 NODES          X      X    X
@@ -310,7 +334,8 @@ description = One line about this board, up to 120 characters
 servers     = http://unleashedbbs.net/announce
 host        =              ; a DNS name of your own, if you have one
 public_port =              ; what callers dial through your router; empty: the board's port
+public_ssh_port =          ; the same for SSH, on a board that has it
 interval    = 10           ; minutes between heartbeats, 1 to 1440
-token       =              ; only if your directory issues them
+token       =              ; the board writes it: 32 hex characters, issued by the directory
 support     =              ; e.g. lgbtq, literacy
 interests   =              ; e.g. c64, electronics, ham

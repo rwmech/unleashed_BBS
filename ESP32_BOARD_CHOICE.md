@@ -15,6 +15,8 @@
 
 # Which ESP32 to use
 
+Applies to versions: firmware 1.3.0.
+
 ## The requirement: two cores and Wi-Fi
 
 **Both, or it is not a candidate.** This is architectural, not a preference.
@@ -278,8 +280,8 @@ mDNS. All replaceable, none free. The backup window uses sockets too, so it
 rides on the same decision.
 
 **The question that actually matters is not technical.** The pitch is a BBS
-on a five dollar chip. A Teensy 4.1 with the Ethernet kit is around forty
-five dollars, and it would be a better machine and a different product. The
+on a dev board that costs about $15 (a board with a full display starts
+around $60). A Teensy 4.1 with the Ethernet kit is around $45, and it would be a better machine and a different product. The
 constraint is what has produced the good decisions here: 40 column layouts,
 static allocation, measured budgets, a 6,000 byte session that somebody
 argued about. Take the constraint away and the design pressure goes with it.

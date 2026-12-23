@@ -16,7 +16,9 @@ source. See the LICENSE file for terms.
 
 # The µnleashed link
 
-Status: **1.2.0, in development.** The design below is settled (Rob,
+Applies to versions: firmware 1.2.0 and later, 1.3.0 included.
+
+Status: **shipped in 1.2.0.** The design below is settled (Rob,
 2026-09-26); where a figure is an estimate it says so, and where a
 behaviour of ESP-IDF was checked it names the header or page it was
 checked against.

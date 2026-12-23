@@ -22,6 +22,8 @@
 
 # µnleashed BBS: what can call in
 
+Applies to versions: firmware 1.3.0.
+
 The board wants one thing: a TCP connection to port 6400 carrying plain text. Everything else is detail. That means almost any computer built since 1977 can call it, as long as something bridges its serial port to a network.
 
 Nothing needs configuring at the caller's end. Terminal type, character set and width are worked out at connect time: ANSI with CP437 or UTF-8, PETSCII at 40 or 80 columns, or plain ASCII. If the detection cannot decide, the board asks one question and remembers the answer for the call.
@@ -124,8 +126,8 @@ macOS has not shipped `telnet` since 10.13 High Sierra. Use `nc`, install one wi
 A board built on an ESP32-S3 also answers SSH, encrypted, for the machines
 that can, on two ports: the telnet port itself (`ssh -p 6400
 <handle>@<board>`) and a port of its own, 6422 as shipped, where the board
-speaks first. **SyncTERM 1.9 and older must use 6422**; everything else
-works on either. Your handle is the SSH user name and your account password
+speaks first. **SyncTERM needs 1.10a or later**: 1.9 and older cannot do SSH
+to this board on either port. Everything else here works on either. Your handle is the SSH user name and your account password
 is the SSH password; any other name gets in without one and lands at the
 ordinary handle prompt. The ESP32 boards are telnet only. See
 [COMMANDS.md](COMMANDS.md).
@@ -134,8 +136,8 @@ ordinary handle prompt. The ESP32 boards are telnet only. See
 |---|---|
 | [OpenSSH](https://www.openssh.com/) | Linux, macOS, and Windows 10 and 11 (built in). `ssh -p 6400 handle@unleashed.local`, or `-p 6422`. It sends its identification first, which is how the board tells it from telnet on 6400 |
 | [PuTTY](https://www.chiark.greenend.org.uk/~sgtatham/putty/) | connection type SSH, port 6400 or 6422. Sends first whenever it is set to SSH-2 only, which has been its default for years |
-| [SyncTERM](https://syncterm.bbsdev.net/) up to 1.9 | **port 6422, the SSH port.** Its SSH is cryptlib's, which waits to hear the server's identification before sending its own; on 6400 the board cannot tell it from a silent telnet caller, sends it the terminal probe, and it gives up |
-| SyncTERM 1.10 | a new SSH library (DeuceSSH); not tried yet, so 6422 to be safe |
+| [SyncTERM](https://syncterm.bbsdev.net/) up to 1.9 | **no SSH to this board, on either port: use telnet, or 1.10a.** Its SSH is cryptlib's, which offers only the `aes128-cbc` and `aes256-cbc` ciphers; the board takes only AES-GCM and AES-CTR, so the two never agree. Moving to 6422 does not help |
+| SyncTERM 1.10a and later ([nightly builds](https://syncterm.bbsdev.net/)) | a new SSH library (DeuceSSH) that shares the board's ciphers, by its source; not yet reported from a real call, so 6422 to be safe |
 | [Termius](https://termius.com/), [ConnectBot](https://connectbot.org/) | phone and tablet SSH clients; not tried yet. 6422 always works |
 
 On the first call the client asks you to trust the board's host key. Staff
@@ -162,7 +164,7 @@ Termux plus `pkg install inetutils` works too, but it is UTF-8 only, so CP437 ar
 Honesty matters more than a long list:
 
 - **Verified on hardware:** PuTTY over the network, and a C64 through TeensyROM, including every PETSCII glyph the screens use.
-- **Verified on the host build:** ANSI with UTF-8 and CP437, PETSCII at 40 and 80 columns, plain ASCII, and telnet clients that negotiate first. SSH (1.1.2) with wolfSSH's own client only: this machine does not let an OpenSSH client run, so OpenSSH, PuTTY and SyncTERM against the board are the bench's to try.
+- **Verified on the host build:** ANSI with UTF-8 and CP437, PETSCII at 40 and 80 columns, plain ASCII, and telnet clients that negotiate first. SSH (1.1.2) with wolfSSH's own client.
 - **Expected to work, not yet tried by us:** everything else on this page. The protocol is plain telnet and the detection falls back to asking, so the risk is low, but nobody has sat a Kaypro in front of it yet.
 
 If you get a machine onto the board that is not on this list, or one on this list turns out to need a trick, say so and it goes in.

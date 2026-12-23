@@ -22,6 +22,8 @@
 
 # Putting your board on the internet
 
+Applies to versions: firmware 1.3.0.
+
 People think running a public system is something you need a provider, a bill and a certificate for. It is not, and it never was. A board on the internet is a machine that answers a phone number. The phone number is now an address and a port, and forwarding it is one line in your router.
 
 ## What you need first
@@ -131,7 +133,7 @@ Do not assume an unusual port number hides you either. [Shodan](https://www.shod
 
 Being found is not the same as being read, though, and the difference is the whole point. Somebody indexing a banner learns that a BBS answers there. Nothing crawls a board, logs in, sits in the room and scrapes the conversation, because there is no API to hand it over and no business model that wants it. Your board being listed and your board being harvested are different things.
 
-**5. It is C++, and nobody has pen-tested it.** Say it plainly rather than pretend. The parsing paths use fixed buffers and bounds checks, the whole thing runs against a scripted test suite under AddressSanitizer and UndefinedBehaviorSanitizer on every build, and the design deliberately avoids the categories of bug that turn into remote code execution. But it has not been through an adversarial review, and anybody who tells you their C++ network code definitely has no memory bugs is guessing. The honest position: this is a hobby board on a five dollar chip. Put it on an isolated network, do not put anything behind it that matters, and enjoy it.
+**5. It is C++, and nobody has pen-tested it.** Say it plainly rather than pretend. The parsing paths use fixed buffers and bounds checks, the whole thing runs against a scripted test suite under AddressSanitizer and UndefinedBehaviorSanitizer on every build, and the design deliberately avoids the categories of bug that turn into remote code execution. But it has not been through an adversarial review, and anybody who tells you their C++ network code definitely has no memory bugs is guessing. The honest position: this is a hobby board on a board that costs about $15. Put it on an isolated network, do not put anything behind it that matters, and enjoy it.
 
 ## The two settings that matter
 

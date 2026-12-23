@@ -13,6 +13,8 @@ source. See the LICENSE file for terms.
 
 # µnleashed BBS
 
+Applies to versions: firmware 1.3.0.
+
 Electronic freedom on a microcontroller. No web, no cloud, no browser.
 
 µnleashed is a telnet BBS that runs on a bare ESP32-WROOM-32E and grows into an IoT terminal server through plugins: real hardware you reach from a 1982 home computer, a glass terminal, a phone or anything else that speaks telnet.
@@ -92,7 +94,7 @@ Anything with a telnet client, and, with a modem emulator or a serial bridge, ve
 - **Unix and everything modern.** [telnet](https://www.gnu.org/software/inetutils/) and [nc](https://man.openbsd.org/nc.1) on Linux and BSD, [SyncTERM](https://syncterm.bbsdev.net/) anywhere, and `nc` or `brew install inetutils` on macOS, which has not shipped telnet since High Sierra.
 - **The phone in your pocket.** [TERMinator](https://play.google.com/store/apps/details?id=com.terminator.android) on Android or [iOS](https://apps.apple.com/us/app/terminator-bbs-terminal/id6759012939) is built for BBSes and handles CP437 art; [MuffinTerm](https://apps.apple.com/us/app/muffinterm/id1583236494) on iOS and macOS speaks ANSI, PETSCII and ATASCII.
 
-- **SSH, on the S3 boards** (1.1.2, a preview), encrypted. `ssh -p 6400 handle@unleashed.local` on the telnet port itself from OpenSSH (Linux, macOS, Windows), PuTTY or Termius, or on SSH's own port, 6422, where the board speaks first. **SyncTERM 1.9 and older must use 6422**: their SSH waits for the server to speak first. Your handle is the SSH user name and your account password the SSH password; any other name lands at the ordinary handle prompt. Details in [COMMANDS.md](COMMANDS.md) and [CLIENTS.md](CLIENTS.md).
+- **SSH, on the S3 boards** (1.1.2, a preview), encrypted. `ssh -p 6400 handle@unleashed.local` on the telnet port itself from OpenSSH (Linux, macOS, Windows), PuTTY or Termius, or on SSH's own port, 6422, where the board speaks first. **SyncTERM needs 1.10a or later for SSH**: 1.9 and older have no cipher in common with the board, on either port, so call by telnet with those. Your handle is the SSH user name and your account password the SSH password; any other name lands at the ordinary handle prompt. Details in [COMMANDS.md](COMMANDS.md) and [CLIENTS.md](CLIENTS.md).
 
 Terminal type, character set and width are detected at connect time: ANSI with CP437 or UTF-8, PETSCII at 40 or 80 columns, or plain ASCII. Nothing needs configuring at the caller's end.
 
