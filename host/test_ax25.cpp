@@ -161,6 +161,24 @@ void testKiss() {
     for (uint8_t i = 1; st && i < cnt; ++i) crs = crs && st[i].text[st[i].len - 1] == '\r';
     check("Kantronics preset: lines end in CR, INTFACE KISS then RESET",
           crs && memcmp(st[cnt - 2].text, "INTFACE KISS\r", 13) == 0 && memcmp(st[cnt - 1].text, "RESET\r", 6) == 0);
+    bool xoff = false;
+    for (uint8_t i = 0; st && i + 2 < cnt; ++i) xoff = xoff || !memcmp(st[i].text, "XFLOW OFF\r", 10);
+    check("and XFLOW OFF before them", xoff);
+    // What a KPC-3 Plus says on the way there.
+    kiss::Ear ear;
+    kiss::Said heard = kiss::Said::Nothing;
+    auto hear = [&](const char* s) {
+        heard = kiss::Said::Nothing;
+        for (; *s; ++s) {
+            const kiss::Said r = ear.push(static_cast<uint8_t>(*s));
+            if (r != kiss::Said::Nothing) heard = r;
+        }
+        return heard;
+    };
+    check("the baud question is heard", hear("\r\nPRESS (*) TO SET BAUD RATE") == kiss::Said::Baud);
+    check("the callsign question", hear("\r\nENTER YOUR CALLSIGN=>") == kiss::Said::Call);
+    check("the prompt, split over two reads", hear("\r\ncm") == kiss::Said::Nothing && hear("d:") == kiss::Said::Prompt);
+    check("and noise is nothing", hear("\x8f\x1c PRES CALL cmd ") == kiss::Said::Nothing);
     st = kiss::initSteps(kiss::Model::Tnc2, cnt);
     check("TNC-2 preset: KISS ON then RESTART",
           st && memcmp(st[cnt - 2].text, "KISS ON\r", 8) == 0 && memcmp(st[cnt - 1].text, "RESTART\r", 8) == 0);
