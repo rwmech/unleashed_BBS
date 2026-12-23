@@ -439,6 +439,8 @@ bool notUpload(const char* name) {
 
 // nthPending: the Nth upload waiting in a section, numbered the way the
 // pending list shows them. Same walk as nthFile, different folder.
+bool arriving(uint8_t area, const char* name);       // with the transfer, below
+
 bool nthPending(uint8_t area, uint16_t want, char* out, size_t n) {
     char pd[160];
     if (!want || !pendPath(area, pd, sizeof(pd))) return false;
@@ -448,7 +450,7 @@ bool nthPending(uint8_t area, uint16_t want, char* out, size_t n) {
     bool found = false;
     struct dirent* e;
     while ((e = readdir(d)) != nullptr) {
-        if (notUpload(e->d_name)) continue;
+        if (notUpload(e->d_name) || arriving(area, e->d_name)) continue;
         if (++seen != want) continue;
         snprintf(out, n, "%.48s", e->d_name);
         found = true;
@@ -528,6 +530,13 @@ bool nthFile(uint8_t area, uint16_t want, char* out, size_t n) {
     return found;
 }
 
+// fileNo: a number typed for a file, 0 when it is not one. Kept inside what
+// the walks count in (1.3.0): 65537 came round to 1 and approved it.
+uint16_t fileNo(const char* answer) {
+    long want = strtol(answer, nullptr, 10);
+    return want >= 1 && want <= 0xFFFF ? static_cast<uint16_t>(want) : 0;
+}
+
 // ---------------------------------------------------------------------------
 // areaPath: the full path of an area, or false when the card is not there.
 // ---------------------------------------------------------------------------
@@ -590,6 +599,33 @@ bool safeName(const char* f) {
     return true;
 }
 
+// notForCard: why an upload may not have this name, or null when it may. On
+// top of safeName (1.3.0): a leading dot is a file no listing shows, so staff
+// were told of an upload P could not find; FAT drops a trailing dot or space,
+// which made "FILES.BBS." the section's own list; and the last set is what
+// FAT refuses outright, said here rather than as "could not store the file".
+const char* notForCard(const char* f) {
+    if (!safeName(f)) return "that name is not one the board will store";
+    const char last = f[strlen(f) - 1];
+    if (f[0] == '.' || f[0] == ' ' || last == '.' || last == ' ' || strpbrk(f, "\"*:<>?|"))
+        return "that name will not go on the card";
+    if (ieq(f, kPendList) || (!strncasecmp(f, BBS_FILES_DESC, sizeof(BBS_FILES_DESC) - 1) &&
+                              (!f[sizeof(BBS_FILES_DESC) - 1] || f[sizeof(BBS_FILES_DESC) - 1] == '.')))
+        return "that name belongs to the section itself";
+    return nullptr;
+}
+
+// pickedName: a name off one of this plugin's own lists, chosen by number. It
+// is on the card already, so it may be longer than an upload's and have
+// spaces in it, as a laptop's files do (1.3.0: those listed, and could not be
+// downloaded, approved or erased, and erasing "My File.txt" took a file
+// called "My"). A path out of the folder is all that is refused.
+bool safeIn(uint8_t area, const char* f);
+bool pickedName(uint8_t area, const char* f) {
+    if (area == kAreaPhotos) return safeIn(area, f);
+    return f && *f && f[0] != '.' && !strchr(f, '/') && !strchr(f, '\\');
+}
+
 // safeIn: safeName for an area. The Photos area (1.1.0) takes a longer name
 // (a photo named by date and handle is up to 44 characters) and one folder
 // level, handle/name, each side as safe as any name.
@@ -604,6 +640,21 @@ bool safeIn(uint8_t area, const char* f) {
         return true;
     }
     return safeName(f);
+}
+
+// descSplit: one line of FILES.BBS, taken apart in place: the file's name and
+// the words after it, "" when there are none. The name ends at the first
+// space, or is in quotes when it has one of its own (1.3.0).
+void descSplit(char* line, char*& name, char*& text) {
+    char* nl = strpbrk(line, "\r\n");
+    if (nl) *nl = '\0';
+    name = line;
+    char* p  = line;
+    char* close = *line == '"' ? strchr(line + 1, '"') : nullptr;
+    if (close) { ++name; *close = '\0'; p = close + 1; }
+    else       { while (*p && *p != ' ' && *p != '\t') ++p; if (*p) *p++ = '\0'; }
+    while (*p == ' ' || *p == '\t') ++p;
+    text = p;
 }
 
 // ---------------------------------------------------------------------------
@@ -625,14 +676,9 @@ void findDesc(const char* dir, const char* file, char* out, size_t n) {
     if (!f) return;
     char line[128];
     while (fgets(line, sizeof(line), f)) {
-        char* nl = strpbrk(line, "\r\n");
-        if (nl) *nl = '\0';
-        char* sp = line;
-        while (*sp && *sp != ' ' && *sp != '\t') ++sp;
-        if (!*sp) continue;
-        *sp++ = '\0';
-        while (*sp == ' ' || *sp == '\t') ++sp;
-        if (ieq(line, file)) { snprintf(out, n, "%.*s", static_cast<int>(n) - 1, sp); break; }
+        char *name, *text;
+        descSplit(line, name, text);
+        if (*text && ieq(name, file)) { snprintf(out, n, "%.*s", static_cast<int>(n) - 1, text); break; }
     }
     fclose(f);
 }
@@ -644,47 +690,92 @@ void findDesc(const char* dir, const char* file, char* out, size_t n) {
 // the card, so it is worth doing properly: build the whole new file beside
 // the old one, flush it to the card, then rename over the top. A board that
 // loses power mid-write loses the temp file and keeps the descriptions.
+//
+// The old file is only replaced when all of it was read and all of the new
+// one was written (1.3.0): one that would not open for any reason but not
+// being there, or that stopped part way (a card pulled, a bad sector), used
+// to be replaced by whatever had been read so far.
 // ---------------------------------------------------------------------------
 // On a camera board (1.1.0) the camera's worker writes FILES.BBS too, so its
 // temp file has a name of its own, and it can drop the lines of every photo
 // a prune took in one rewrite (drop, file null).
+//
+// addFrom: another FILES.BBS whose lines for the dropped names go in instead
+// (1.3.0): approved uploads bring their descriptions with them (descsFollow).
 bool setDesc(const char* dir, const char* file, const char* text, const char* tmpExt = ".tmp",
-             bool (*drop)(void*, const char*) = nullptr, void* dropCtx = nullptr) {
+             bool (*drop)(void*, const char*) = nullptr, void* dropCtx = nullptr,
+             const char* addFrom = nullptr) {
     char cur[160], tmp[176];
     snprintf(cur, sizeof(cur), "%s/%s", dir, BBS_FILES_DESC);
     snprintf(tmp, sizeof(tmp), "%s/%s%s", dir, BBS_FILES_DESC, tmpExt);
 
-    FILE* out = disk::open(tmp, "w");
-    if (!out) return false;
-    bool wrote = false;
-
+    errno = 0;
     FILE* in = disk::open(cur, "r");
+    if (!in && errno != ENOENT) return false;        // there, and unreadable: leave it be
+    if (!in && !*text && !addFrom) return true;      // nothing to take out of nothing
+    FILE* out = disk::open(tmp, "w");
+    if (!out) { if (in) fclose(in); return false; }
+
+    bool bad = false, wrote = false;
+    bool mid  = false;       // line carries on one longer than the buffer
+    bool eat  = false;       // and that one is not being kept
+    bool open = false;       // the last thing written has no newline after it yet
+    char line[128], keep[128];
+    char *name, *words;
+    auto put = [&]() {       // the row for file, on a line of its own
+        if (open) fputc('\n', out);                  // a PC's editor may leave the last line open
+        open = false;
+        // A name with a space in it goes in quotes, or its description would
+        // start at the space and belong to no file at all (1.3.0).
+        const char* q = strpbrk(file, " \t") ? "\"" : "";
+        fprintf(out, "%s%s%s %s\n", q, file, q, text);
+        wrote = true;
+    };
     if (in) {
-        char line[128];
         while (fgets(line, sizeof(line), in)) {
-            char keep[128];
-            snprintf(keep, sizeof(keep), "%s", line);
-            char* nl = strpbrk(line, "\r\n");
-            if (nl) *nl = '\0';
-            char* sp = line;
-            while (*sp && *sp != ' ' && *sp != '\t') ++sp;
-            char had = *sp;
-            *sp = '\0';
-            if (drop && drop(dropCtx, line)) continue;   // gone with its file (photoDescDrop)
-            if (file && ieq(line, file)) {           // replaced below
-                if (*text) { fprintf(out, "%s %s\n", file, text); wrote = true; }
-                else       { wrote = true; }          // empty text deletes the row
-                continue;
+            const size_t len  = strlen(line);
+            const bool   ends = len && line[len - 1] == '\n';
+            if (!mid) {
+                memcpy(keep, line, len + 1);
+                descSplit(keep, name, words);
+                eat = drop && drop(dropCtx, name);   // gone with its file (photoDescDrop)
+                if (!eat && file && ieq(name, file)) {
+                    eat = true;                      // replaced here, or deleted by empty text
+                    if (*text && !wrote) put();
+                }
             }
-            *sp = had;
-            fputs(keep, out);
+            mid = !ends;
+            if (eat) continue;
+            fputs(line, out);
+            open = !ends;
         }
+        bad = ferror(in) != 0;
         fclose(in);
     }
-    if (!wrote && file && *text) fprintf(out, "%s %s\n", file, text);
+    if (!wrote && file && *text) put();
+    if (addFrom && drop) {
+        FILE* from = disk::open(addFrom, "r");
+        if (!from) bad = true;
+        mid = eat = false;
+        while (from && fgets(line, sizeof(line), from)) {
+            const size_t len = strlen(line);
+            if (!mid) {
+                memcpy(keep, line, len + 1);
+                descSplit(keep, name, words);
+                eat = !drop(dropCtx, name);
+                if (!eat && open) fputc('\n', out);
+            }
+            mid = !(len && line[len - 1] == '\n');
+            if (eat) continue;
+            fputs(line, out);
+            open = mid;
+        }
+        if (from) { if (ferror(from)) bad = true; fclose(from); }
+    }
 
-    fflush(out);
-    if (fclose(out) != 0) { remove(tmp); return false; }   // FAT says "full" here
+    if (fflush(out) != 0 || ferror(out)) bad = true;
+    if (fclose(out) != 0) bad = true;                // FAT says "full" here
+    if (bad) { remove(tmp); return false; }
     // Renamed over the old file first (1.1.0). FAT will not rename over a
     // file and says EEXIST, and only then, with the new file whole beside
     // it, does the old one go. Removing it first on every path lost every
@@ -693,6 +784,32 @@ bool setDesc(const char* dir, const char* file, const char* text, const char* tm
     if (errno != EEXIST) { remove(tmp); return false; }
     remove(cur);
     return rename(tmp, cur) == 0;
+}
+
+// Moved: names a batch of approvals or rejections dealt with, as hashes, so
+// that their descriptions follow them in one rewrite of each file however
+// many there were (1.3.0). A for all used to leave every description behind
+// in the staging folder.
+struct Moved { uint32_t h[kMaxPendPerArea]; uint8_t n; };
+
+bool inMoved(void* ctx, const char* name) {
+    const Moved& m = *static_cast<const Moved*>(ctx);
+    const uint32_t h = bbsu::foldHash(name);
+    for (uint8_t i = 0; i < m.n; ++i) if (m.h[i] == h) return true;
+    return false;
+}
+
+// descsFollow: the uploader's own words go with the file into the area (to),
+// or away with a rejected one (to null), and out of the staging folder's
+// list, where the next upload of that name would have taken them for its own.
+void descsFollow(const char* pend, const char* to, Moved& m) {
+    if (!m.n) return;
+    char from[192];
+    snprintf(from, sizeof(from), "%.160s/%s", pend, BBS_FILES_DESC);
+    struct stat st;
+    if (stat(from, &st) != 0) return;                // nothing was described
+    if (to && !setDesc(to, nullptr, "", ".tmp", inMoved, &m, from)) return;   // kept where it is
+    setDesc(pend, nullptr, "", ".tmp", inMoved, &m);
 }
 
 // ---------------------------------------------------------------------------
@@ -901,15 +1018,19 @@ bool start(Bbs& bbs) {
     return true;
 }
 
-void stop() {}
+// stop: a CONFIG save restarts this plugin and sends whoever was in it back
+// to the prompt, and a transfer goes with them (1.3.0). It was left running,
+// and its blocks went out as line noise over that caller's prompt.
+void xferDropped(Session& s);
+void xferStop();
+void stop() { xferStop(); }
 
 // A caller leaving takes their place in an area with them. Sessions are a
 // static pool, so anything not cleared here is inherited by the next caller
 // on that node.
 // Defined with the rest of the transfer code further down; onLogoff is the
 // one thing above it that has to know a caller can vanish mid-transfer.
-void xferDropped(Session& s);
-void startSend(Bbs& b, Session& s, const char* arg, uint32_t now);
+void startSend(Bbs& b, Session& s, const char* name, bool xmo, uint32_t now);
 void startRecv(Bbs& b, Session& s, const char* arg, uint32_t now);
 void doApprove(Bbs& b, Session& s, const char* a);
 void doReject(Bbs& b, Session& s, const char* a);
@@ -918,7 +1039,8 @@ void askFor(Session& s, uint8_t what, bool keep = false);
 void askYes(Session& s, uint8_t what, const char* name);
 void listPending(Bbs& b, Session& s, uint8_t area);
 void filesHelp(Bbs& b, Session& s, uint8_t area);
-bool doApproveQuiet(Bbs& b, Session& s, uint8_t area, const char* name);
+enum Move : uint8_t { MV_OK, MV_GONE, MV_TAKEN };
+Move moveIn(Session& s, uint8_t area, const char* name);
 bool doRejectQuiet(Bbs& b, Session& s, uint8_t area, const char* name);
 void backToArea(Bbs& b, Session& s);
 void filesPrompt(Session& s);          // defined below, used by listDone
@@ -1263,15 +1385,11 @@ void pageDescs(Page& p, const char* dir) {
     char line[128];
     uint8_t left = p.count;
     while (left && fgets(line, sizeof(line), f)) {
-        char* nl = strpbrk(line, "\r\n");
-        if (nl) *nl = '\0';
-        char* sp = line;
-        while (*sp && *sp != ' ' && *sp != '\t') ++sp;
+        char *nm, *sp;
+        descSplit(line, nm, sp);
         if (!*sp) continue;
-        *sp++ = '\0';
-        while (*sp == ' ' || *sp == '\t') ++sp;
         for (uint8_t k = 0; k < p.count; ++k) {
-            if (p.e[k].desc[0] || !ieq(line, p.e[k].name)) continue;
+            if (p.e[k].desc[0] || !ieq(nm, p.e[k].name)) continue;
             snprintf(p.e[k].desc, sizeof(p.e[k].desc), "%.*s", static_cast<int>(kDescMax), sp);
             --left;
             break;
@@ -1320,16 +1438,12 @@ void pageWork(runner::Job&) {
             if (f) {
                 char line[128];
                 while (fgets(line, sizeof(line), f)) {
-                    char* nl = strpbrk(line, "\r\n");
-                    if (nl) *nl = '\0';
-                    char* sp = line;
-                    while (*sp && *sp != ' ' && *sp != '\t') ++sp;
+                    char *nm, *sp;
+                    descSplit(line, nm, sp);
                     if (!*sp) continue;
-                    *sp++ = '\0';
-                    while (*sp == ' ' || *sp == '\t') ++sp;
                     for (uint8_t m = k; m < p.count; ++m) {
                         if (strncmp(p.e[m].name, p.e[k].name, pre) || p.e[m].desc[0]) continue;
-                        if (ieq(line, p.e[m].name + pre))
+                        if (ieq(nm, p.e[m].name + pre))
                             snprintf(p.e[m].desc, sizeof(p.e[m].desc), "%.*s", static_cast<int>(kDescMax), sp);
                     }
                 }
@@ -1439,9 +1553,19 @@ bool rows(Session& s) {
         const uint16_t want = static_cast<uint16_t>(i - 1);
         bool ended = false, missing = false;
         uint16_t seen = 0;
+        // The core counts a list's rows in a byte, and row 256 is row 0: a
+        // folder of 254 files or more listed itself again from the title,
+        // for ever (1.3.0). It stops short of that, says so, and a number
+        // still reaches the files past it.
+        if (i == 255) return false;
         const PageEnt* pe = pageRow(s.call, at, want, ended, missing, seen);
         if (!pe && !ended) { b.listHold(s); return true; }
         ++s.listIdx;
+        if (pe && i == 253) {
+            b.rowText(s, Color::Grey, "More files than one list can show.");
+            return true;
+        }
+        if (pe && i == 254) { filesPrompt(s); return true; }
         if (missing) {
             // The folder is made at start, so reaching this means it went
             // away afterwards: the card was pulled, or somebody deleted it
@@ -1591,6 +1715,23 @@ void enter(Bbs& b, Session& s) {
     showMenu(b, s, Draw::Keep);     // the screen just played: do not wipe it
 }
 
+// describePhoto: a photo's description, asked of the photos' one writer on the
+// runner. A photo in a handle folder is described in that folder's file.
+bool describePhoto(uint8_t at, const char* nm, const char* text) {
+    char sub[24] = "";
+    const char* slash = strchr(nm, '/');
+    if (slash) {
+        snprintf(sub, sizeof(sub), "%.*s", static_cast<int>(slash - nm < 23 ? slash - nm : 23), nm);
+        nm = slash + 1;
+    }
+    if (at == kAreaTimed) {
+        // The timed shots' folder sits under Photos by its own name.
+        snprintf(sub, sizeof(sub), "%.23s", g_area[at].path + strlen(camrules::kPhotosDir) +
+                 (g_area[at].path[strlen(camrules::kPhotosDir)] == '/' ? 1 : 0));
+    }
+    return files::photoDesc(sub, nm, text);
+}
+
 // onKey: the subsystem's keys. Digits pick an area, and they accumulate so
 // area 12 is reachable on a board with twelve of them: a single keypress
 // would cap the whole design at nine.
@@ -1614,9 +1755,9 @@ void onKey(Session& s, int k, uint32_t now) {
         s.term.nl(s.tl);
         if (!yes) { backToArea(b, s); return; }
         if (what == AskYesDown) {
-            char arg[kDescMax + 8];
-            snprintf(arg, sizeof(arg), "%.48s%s", g_pend[slot], xmo ? " X" : "");
-            startSend(b, s, arg, now);
+            char name[kDescMax + 1];
+            snprintf(name, sizeof(name), "%s", g_pend[slot]);
+            startSend(b, s, name, xmo, now);
         } else {
             doErase(b, s, g_pend[slot]);
         }
@@ -1667,9 +1808,7 @@ void onKey(Session& s, int k, uint32_t now) {
             return;
         }
         case AskDescNum: {
-            long want = strtol(answer, nullptr, 10);
-            if (want < 1 || !nthFile(at, static_cast<uint16_t>(want),
-                                     name, sizeof(name))) {
+            if (!nthFile(at, fileNo(answer), name, sizeof(name))) {
                 s.term.color(s.tl, Color::LightRed);
                 s.term.text(s.tl, "No file with that number. L lists them.");
                 backToArea(b, s);
@@ -1692,7 +1831,7 @@ void onKey(Session& s, int k, uint32_t now) {
             // the staging folder first and was taken out again, which left
             // an empty FILES.BBS behind there that P then listed.
             if (mayDel(s, area)) {
-                if (doApproveQuiet(b, s, area, g_pend[slot])) {
+                if (moveIn(s, area, g_pend[slot]) == MV_OK) {
                     if (answer[0]) setDesc(dir, g_pend[slot], answer);
                     pageDrop();
                     s.term.color(s.tl, Color::LightGreen);
@@ -1722,19 +1861,7 @@ void onKey(Session& s, int k, uint32_t now) {
             // (1.1.2): this is queued there like the camera's own, and a
             // photo in a handle folder is described in that folder's file.
             if (at == kAreaPhotos || at == kAreaTimed) {
-                char sub[24] = "";
-                const char* nm = g_pend[slot];
-                const char* slash = strchr(nm, '/');
-                if (slash) {
-                    snprintf(sub, sizeof(sub), "%.*s", static_cast<int>(slash - nm < 23 ? slash - nm : 23), nm);
-                    nm = slash + 1;
-                }
-                if (at == kAreaTimed) {
-                    // The timed shots' folder sits under Photos by its own name.
-                    snprintf(sub, sizeof(sub), "%.23s", g_area[at].path + strlen(camrules::kPhotosDir) +
-                             (g_area[at].path[strlen(camrules::kPhotosDir)] == '/' ? 1 : 0));
-                }
-                const bool queued = files::photoDesc(sub, nm, answer);
+                const bool queued = describePhoto(at, g_pend[slot], answer);
                 pageDrop();
                 s.term.color(s.tl, queued ? Color::LightGreen : Color::LightRed);
                 s.term.text(s.tl, queued ? (answer[0] ? "Described." : "Description cleared.")
@@ -1752,9 +1879,7 @@ void onKey(Session& s, int k, uint32_t now) {
         }
         case AskNum:
         case AskDelNum: {
-            long want = strtol(answer, nullptr, 10);
-            if (want < 1 || !nthFile(at, static_cast<uint16_t>(want),
-                                     name, sizeof(name))) {
+            if (!nthFile(at, fileNo(answer), name, sizeof(name))) {
                 s.term.color(s.tl, Color::LightRed);
                 s.term.text(s.tl, "No file with that number. L lists them.");
                 backToArea(b, s);
@@ -1774,29 +1899,41 @@ void onKey(Session& s, int k, uint32_t now) {
         case AskApprove:
         case AskReject: {
             bool all = answer[0] == 'a' || answer[0] == 'A';
-            bool ok  = false;
-            uint16_t done = 0;
             if (all) {
-                // Walked from the top each time, because each one removes
-                // itself from the folder as it goes.
-                while (nthPending(at, 1, name, sizeof(name))) {
-                    if (what == AskApprove) doApproveQuiet(b, s, at, name);
-                    else                    doRejectQuiet(b, s, at, name);
-                    if (++done >= kMaxPendPerArea) break;
+                // Each one that goes takes itself out of the folder, so the
+                // next is the same number again. One that will not go (its
+                // name is taken in the section) is stepped past and said:
+                // it used to be tried twenty times and counted as twenty
+                // approved (1.3.0). The descriptions go last, in one rewrite.
+                Moved   m;
+                m.n = 0;
+                uint16_t at1 = 1, stuck = 0;
+                while (m.n < kMaxPendPerArea && stuck < kMaxPendPerArea &&
+                       nthPending(at, at1, name, sizeof(name))) {
+                    bool ok = what == AskApprove ? moveIn(s, at, name) == MV_OK
+                                                 : doRejectQuiet(b, s, at, name);
+                    if (ok) m.h[m.n++] = bbsu::foldHash(name);
+                    else    { ++at1; ++stuck; }
                 }
-                char msg[80];
+                char pd[160], dir[128], msg[80];
+                if (pendPath(at, pd, sizeof(pd)) && areaPath(at, dir, sizeof(dir)))
+                    descsFollow(pd, what == AskApprove ? dir : nullptr, m);
                 snprintf(msg, sizeof(msg), "%u upload%s %s.",
-                         static_cast<unsigned>(done), done == 1 ? "" : "s",
+                         static_cast<unsigned>(m.n), m.n == 1 ? "" : "s",
                          what == AskApprove ? "approved" : "rejected");
-                s.term.color(s.tl, done ? Color::LightGreen : Color::Grey);
-                s.term.text(s.tl, done ? msg : "Nothing was waiting.");
+                s.term.color(s.tl, m.n ? Color::LightGreen : Color::Grey);
+                s.term.text(s.tl, m.n || stuck ? msg : "Nothing was waiting.");
+                if (stuck) {
+                    s.term.nl(s.tl);
+                    s.term.color(s.tl, Color::LightRed);
+                    snprintf(msg, sizeof(msg), "%u could not be, and still wait.",
+                             static_cast<unsigned>(stuck));
+                    s.term.text(s.tl, msg);
+                }
                 backToArea(b, s);
                 return;
             }
-            long want = strtol(answer, nullptr, 10);
-            ok = want >= 1 && nthPending(at, static_cast<uint16_t>(want),
-                                         name, sizeof(name));
-            if (!ok) {
+            if (!nthPending(at, fileNo(answer), name, sizeof(name))) {
                 s.term.color(s.tl, Color::LightRed);
                 s.term.text(s.tl, "No upload with that number. P lists them.");
                 backToArea(b, s);
@@ -1821,6 +1958,16 @@ void onKey(Session& s, int k, uint32_t now) {
             // reaches the rest.
             askFor(s, AskNum);
             s.ed.key(k, s.term, s.tl);
+            return;
+        }
+        // A digit is a file here, never another section: where a caller may
+        // look and not take, it opened the section of that number (1.3.0).
+        if (k >= '0' && k <= '9') {
+            s.term.nl(s.tl);
+            s.term.color(s.tl, Color::LightRed);
+            s.term.text(s.tl, mayDown(s, at) ? "Files are numbered from 1."
+                                             : "Not yours to download from here.");
+            filesPrompt(s);
             return;
         }
         if ((k == 'u' || k == 'U') && mayUp(s, at))  { askFor(s, AskUp); return; }
@@ -1975,6 +2122,7 @@ struct Xfer {
     uint32_t started = 0;
     bool     ymodem = false;       // block 0 carried the name and the size
     bool     made   = false;       // receiving: this transfer created .pending/<name>
+    bool     lost   = false;       // sending: the card stopped giving the file (1.3.0)
     uint32_t written = 0;          // receiving: bytes accepted, for the cap
     char     name[kDescMax + 1] = {};
 };
@@ -2017,6 +2165,13 @@ bool pendPath(uint8_t i, char* out, size_t n) {
     return true;
 }
 
+// arriving: this name in an area's staging folder is the upload coming in at
+// this moment, not one waiting for staff (1.3.0). A for all, typed while a
+// caller was sending, moved a file still being written.
+bool arriving(uint8_t area, const char* name) {
+    return g_x.s && !g_x.sending && g_x.made && g_x.area == area && ieq(name, g_x.name);
+}
+
 // countPending: how many real files are staged in one area. The list file is
 // not one of them.
 uint16_t countPending(uint8_t i) {
@@ -2047,6 +2202,10 @@ uint16_t xferRead(void* ctx, uint8_t* dst, uint16_t max) {
     Xfer* x = static_cast<Xfer*>(ctx);
     if (!x->fp) return 0;
     size_t got = fread(dst, 1, max, x->fp);
+    // A card pulled or failing reads as the end of the file to the engine,
+    // which would finish the transfer and call half a file complete (1.3.0).
+    // xferDrive cancels it.
+    if (got < max && ferror(x->fp)) x->lost = true;
     return static_cast<uint16_t>(got);
 }
 
@@ -2085,14 +2244,11 @@ bool xferOpen(void* ctx, const char* name, uint32_t size) {
     char dir[128], pd[160], full[224];
     struct stat st;
 
-    if (!safeName(name)) {
-        snprintf(g_why, sizeof(g_why), "that name is not one the board will store");
-        plat::log("files: upload refused, unsafe name from block 0");
-        return false;
-    }
-    // The catalogue is the area's, not a caller's to overwrite.
-    if (ieq(name, BBS_FILES_DESC) || ieq(name, kPendList)) {
-        snprintf(g_why, sizeof(g_why), "that name belongs to the section itself");
+    // The catalogue is the area's, not a caller's to overwrite, and a name
+    // FAT will not take is said rather than failed on.
+    if (const char* why = notForCard(name)) {
+        snprintf(g_why, sizeof(g_why), "%s", why);
+        plat::log("files: upload refused, a name from block 0 the card cannot have");
         return false;
     }
     // Backups takes what RESTORE SD will list and restore: a .zip, 27
@@ -2137,12 +2293,15 @@ bool xferOpen(void* ctx, const char* name, uint32_t size) {
         // The one a sysop hits constantly while testing: an earlier attempt
         // that failed still left its name in the staging folder.
         snprintf(g_why, sizeof(g_why),
-                 "%.36s is already waiting for approval. E erases it.", name);
+                 "%.36s is already waiting for approval.", name);
         return false;
     }
 
     x->fp = disk::open(full, "wb");
-    if (!x->fp) return false;
+    if (!x->fp) {
+        snprintf(g_why, sizeof(g_why), "the card would not take that file");
+        return false;
+    }
     x->made = true;
     snprintf(x->name, sizeof(x->name), "%.48s", name);
     return true;
@@ -2169,11 +2328,13 @@ bool placeBackup(uint8_t area, const char* name) {
     return rename(from, to) == 0;
 }
 
-// dropPartial: a transfer into Backups that did not finish takes its half
-// file out of staging with it. Other areas keep one for staff to look at;
-// here nobody reviews staging, and a leftover name would refuse the retry.
+// dropPartial: an upload that did not finish takes its half file out of
+// staging with it. Backups and Skins did from the start (1.1.0); everywhere
+// else it was left for staff to look at, where nothing told it apart from a
+// whole one: P listed it, A put half a file in the section, and until then
+// the caller's own second try was refused as already waiting (1.3.0).
 void dropPartial(const Xfer& x) {
-    if (x.sending || !direct(x.area) || !x.made) return;
+    if (x.sending || !x.made) return;
     char pd[160], full[224];
     if (!pendPath(x.area, pd, sizeof(pd))) return;
     snprintf(full, sizeof(full), "%s/%.48s", pd, x.name);
@@ -2203,14 +2364,31 @@ void xferPump(Session& s, uint32_t now) {
 // the session to whoever should have it next.
 void xferEnd(Bbs& b, Session& s) {
     char buf[160];
-    if (g_x.fp) { fclose(g_x.fp); g_x.fp = nullptr; }
+    // Whole is what the engine says and what the card says (1.3.0). The last
+    // of an upload is still in the C library's buffer when the far end has
+    // its last ACK, so a full or pulled card is only heard of at the close,
+    // and the caller was told "complete" over a file missing its end. And a
+    // YMODEM sender with nothing to send finishes without naming a file.
+    bool whole = g_eng.done() && !g_x.lost;
+    if (g_x.fp) {
+        const bool err = ferror(g_x.fp) != 0;
+        if ((fclose(g_x.fp) != 0 || err) && !g_x.sending) {
+            if (whole) snprintf(g_why, sizeof(g_why), "the card did not take all of it");
+            whole = false;
+        }
+        g_x.fp = nullptr;
+    }
+    if (whole && !g_x.sending && !g_x.made) {
+        whole = false;
+        snprintf(g_why, sizeof(g_why), "no file was sent");
+    }
 
     b.setRawInput(s, false);
     s.tn.setBinary(s.tl, false);
     s.term.reset(s.tl);
     s.term.nl(s.tl);
 
-    if (g_eng.done()) {
+    if (whole) {
         unsigned kb = static_cast<unsigned>((g_eng.bytes() + 512) / 1024);
         snprintf(buf, sizeof(buf), "%s complete: %s, %u KB in %u blocks, %s%s",
                  g_x.sending ? "Download" : "Upload", g_x.name, kb,
@@ -2220,7 +2398,9 @@ void xferEnd(Bbs& b, Session& s) {
         s.term.color(s.tl, Color::LightGreen);
     } else {
         snprintf(buf, sizeof(buf), "%s failed: %s",
-                 g_x.sending ? "Download" : "Upload", g_eng.errorText());
+                 g_x.sending ? "Download" : "Upload",
+                 g_x.lost ? "the card stopped reading it"
+                          : g_eng.done() ? "nothing was stored" : g_eng.errorText());
         s.term.color(s.tl, Color::LightRed);
         if (g_why[0]) {
             s.term.text(s.tl, buf);
@@ -2233,13 +2413,13 @@ void xferEnd(Bbs& b, Session& s) {
 
     plat::log("files: %s %s %s, %lu bytes, %u errors",
               g_x.sending ? "sent" : "received", g_x.name,
-              g_eng.done() ? "ok" : "failed",
+              whole ? "ok" : "failed",
               static_cast<unsigned long>(g_eng.bytes()),
               static_cast<unsigned>(g_eng.errors()));
 
-    // Backups and Skins: in the area at once, or the half file gone (1.1.0).
+    // Backups and Skins: in the area at once (1.1.0). The half file gone.
     bool direct = !g_x.sending && ::direct(g_x.area);
-    if (direct && g_eng.done()) {
+    if (direct && whole) {
         if (placeBackup(g_x.area, g_x.name)) {
             const bool sk = g_x.area == kAreaSkins;
             s.term.color(s.tl, Color::LightGreen);
@@ -2258,7 +2438,7 @@ void xferEnd(Bbs& b, Session& s) {
             s.term.text(s.tl, "Not moved in. P lists it, A adds it.");
         }
         s.term.nl(s.tl);
-    } else if (direct) {
+    } else if (!whole) {
         dropPartial(g_x);
     }
 
@@ -2266,7 +2446,7 @@ void xferEnd(Bbs& b, Session& s) {
     // sysop with the card in a laptop can see who sent what without the
     // board running. Appended rather than rewritten: an append cannot lose
     // the lines already there if the power goes.
-    if (!direct && !g_x.sending && g_eng.done() && g_x.area != 0xFF) {
+    if (!direct && !g_x.sending && whole && g_x.area != 0xFF) {
         char pd[160], lf[192];
         if (pendPath(g_x.area, pd, sizeof(pd))) {
             snprintf(lf, sizeof(lf), "%s/%s", pd, kPendList);
@@ -2281,7 +2461,7 @@ void xferEnd(Bbs& b, Session& s) {
         ++g_pending;
     }
 
-    bool    upOk   = !direct && !g_x.sending && g_eng.done() && g_x.area != 0xFF;
+    bool    upOk   = !direct && !g_x.sending && whole && g_x.area != 0xFF;
     uint8_t upArea = g_x.area;
     char    upName[kDescMax + 1];
     snprintf(upName, sizeof(upName), "%s", g_x.name);
@@ -2340,6 +2520,7 @@ void xferDrive(Session& s, const uint8_t* in, size_t n, uint32_t now) {
 #endif
     if (in && n) g_eng.feed(in, n, now);
     g_eng.tick(now);
+    if (g_x.lost && g_eng.running()) g_eng.cancel();     // tells the far end, too
     size_t before = s.tl.freeBytes();
     xferPump(s, now);
 #ifdef BBS_XFER_DIAG
@@ -2380,7 +2561,10 @@ void onLogin(Session& s) {
     if (!g_pending) return;
     if (!plugins::mayUse(s, PlugLevel::Staff)) return;
     char buf[80];
-    snprintf(buf, sizeof(buf), "%u upload%s awaiting approval. UPLOADS lists them.",
+    // UPLOADS was a command until 0.17.7; P in the section lists them now.
+    snprintf(buf, sizeof(buf), s.term.cols() >= 60
+                 ? "%u upload%s awaiting approval. FILES, then P in a section lists them."
+                 : "%u upload%s to approve. FILES, then P.",
              static_cast<unsigned>(g_pending), g_pending == 1 ? "" : "s");
     s.term.nl(s.tl);
     s.term.color(s.tl, Color::Yellow);
@@ -2400,11 +2584,23 @@ void xferDropped(Session& s) {
     plat::log("files: transfer dropped, node %u left", static_cast<unsigned>(s.id));
 }
 
+// xferStop: the plugin is stopping with a transfer running (stop, above).
+void xferStop() {
+    if (!g_x.s) return;
+    Session& s = *g_x.s;
+    Bbs::instance().setRawInput(s, false);
+    s.tn.setBinary(s.tl, false);
+    xferDropped(s);
+}
+
 // startSend: the download. Everything that can be refused is refused before
 // the terminal is put into binary mode, because a refusal that arrives after
 // the switch is a refusal the caller's terminal cannot read.
-void startSend(Bbs& b, Session& s, const char* arg, uint32_t now) {
-    char buf[192];
+//
+// name is one picked off a list, or a photo's from the camera, and it is the
+// whole of it: a space is part of a name, not the end of it (1.3.0).
+void startSend(Bbs& b, Session& s, const char* name, bool xmo, uint32_t now) {
+    char buf[224];
     uint8_t at = g_at[slotOf(s)];
     char dir[128];
 
@@ -2435,27 +2631,18 @@ void startSend(Bbs& b, Session& s, const char* arg, uint32_t now) {
         return;
     }
 
-    char name[kDescMax + 1] = {};
-    const char* r = arg;
-    while (*r == ' ') ++r;
-    size_t k = 0;
-    while (*r && *r != ' ' && k + 1 < sizeof(name)) name[k++] = *r++;
-    name[k] = '\0';
-    if (!safeIn(at, name)) {
+    if (!pickedName(at, name)) {
         s.term.color(s.tl, Color::LightRed);
-        s.term.text(s.tl, "DOWNLOAD <file>");
+        s.term.text(s.tl, "No such file in this area.");
         backToArea(b, s);
         return;
     }
 
-    // A second word picks the protocol. YMODEM is the default because it is
-    // the one that does not damage the file: XMODEM has no length field, so
-    // it pads the last block with 0x1A and the caller receives a file up to
-    // 1023 bytes longer than the one on the card. Anyone whose terminal only
-    // speaks XMODEM asks for it by name.
-    bool useY = true;
-    while (*r == ' ') ++r;
-    if (*r == 'x' || *r == 'X') useY = false;
+    // YMODEM is the default because it is the one that does not damage the
+    // file: XMODEM has no length field, so it pads the last block with 0x1A
+    // and the caller receives a file up to 1023 bytes longer than the one on
+    // the card. Anyone whose terminal only speaks XMODEM answers X.
+    const bool useY = !xmo;
 
     snprintf(buf, sizeof(buf), "%s/%.48s", dir, name);
     FILE* fp = disk::open(buf, "rb");
@@ -2491,7 +2678,7 @@ void startSend(Bbs& b, Session& s, const char* arg, uint32_t now) {
     s.term.nl(s.tl);
     if (useY) {
         s.term.color(s.tl, Color::Grey);
-        s.term.text(s.tl, "DOWNLOAD <file> X if your terminal only does XMODEM.");
+        s.term.text(s.tl, "XMODEM only? Answer X when it asks.");
         s.term.nl(s.tl);
     }
     s.term.reset(s.tl);
@@ -2503,18 +2690,6 @@ void startSend(Bbs& b, Session& s, const char* arg, uint32_t now) {
     const char* wire = strrchr(name, '/') ? strrchr(name, '/') + 1 : name;
     if (useY) g_eng.beginSendY(xferRead, &g_x, wire, fsize, now, true);
     else      g_eng.beginSend(xferRead, &g_x, now, true);
-}
-
-// argName: the first word of an argument as a filename, checked. Shared by
-// every command that takes one, so they cannot drift apart on what they
-// accept.
-bool argName(const char* a, char* out, size_t n) {
-    const char* r = a;
-    while (*r == ' ') ++r;
-    size_t k = 0;
-    while (*r && *r != ' ' && k + 1 < n) out[k++] = *r++;
-    out[k] = 0;
-    return safeName(out);
 }
 
 // startRecv: the upload. It lands in the area's staging folder and is not in
@@ -2562,8 +2737,15 @@ void startRecv(Bbs& b, Session& s, const char* arg, uint32_t now) {
     // to type what their own terminal already knows. A name means the
     // caller's terminal only speaks XMODEM, which has no filename on the
     // wire and therefore needs one here.
+    //
+    // A name that was typed and will not do is refused, not taken for no name
+    // at all (1.3.0): the board then sat waiting for YMODEM from a terminal
+    // sending XMODEM. And it is the whole answer: "my game.prg" arrived as my.
     char name[kDescMax + 1] = {};
-    bool useY = !argName(arg, name, sizeof(name));
+    while (*arg == ' ') ++arg;
+    snprintf(name, sizeof(name), "%.*s", static_cast<int>(kDescMax), arg);
+    for (size_t e = strlen(name); e && name[e - 1] == ' '; --e) name[e - 1] = '\0';
+    const bool useY = !name[0];
     // Backups and Skins: straight in, no approval, and only what each takes.
     const bool backups = direct(at);
     const char* after  = at == kAreaSkins ? "It goes straight in. Send the skin's .txt and .jpg."
@@ -2599,9 +2781,10 @@ void startRecv(Bbs& b, Session& s, const char* arg, uint32_t now) {
     }
     // Never let an upload be named as the catalogue: approving it would
     // overwrite every description in the area.
-    if (ieq(name, BBS_FILES_DESC) || ieq(name, kPendList)) {
+    if (const char* why = notForCard(name)) {
         s.term.color(s.tl, Color::LightRed);
-        s.term.text(s.tl, "That name belongs to the area. Pick another.");
+        snprintf(buf, sizeof(buf), "No, %s.", why);
+        s.term.text(s.tl, buf);
         backToArea(b, s);
         return;
     }
@@ -2635,7 +2818,7 @@ void startRecv(Bbs& b, Session& s, const char* arg, uint32_t now) {
     if (stat(buf, &st) == 0) {
         s.term.color(s.tl, Color::LightRed);
         s.term.text(s.tl,
-            "One by that name is already waiting for approval. E erases it.");
+            "One by that name is already waiting for approval.");
         backToArea(b, s);
         return;
     }
@@ -2740,23 +2923,29 @@ void backToArea(Bbs& b, Session& s) {
     filesPrompt(s);
 }
 
-// doApproveQuiet / doRejectQuiet: the file operation with nothing said.
+// moveIn / doRejectQuiet: the file operation with nothing said.
 //
 // Approving twenty uploads should report "20 approved", not twenty lines of
 // "X is live". The single-file forms keep their own messages because there
 // the message is the whole feedback.
-bool doApproveQuiet(Bbs& b, Session& s, uint8_t area, const char* name) {
-    (void)b;
+//
+// moveIn never moves over a file that is there: FAT would not, and the reason
+// is worth telling staff apart from the upload having gone (1.3.0).
+Move moveIn(Session& s, uint8_t area, const char* name) {
     char dir[128], pd[160], from[224], to[224];
-    if (!areaPath(area, dir, sizeof(dir))) return false;
-    if (!pendPath(area, pd, sizeof(pd))) return false;
+    if (!areaPath(area, dir, sizeof(dir))) return MV_GONE;
+    if (!pendPath(area, pd, sizeof(pd))) return MV_GONE;
     snprintf(from, sizeof(from), "%s/%.48s", pd, name);
     snprintf(to,   sizeof(to),   "%s/%.48s", dir, name);
-    if (rename(from, to) != 0) return false;
+    struct stat st;
+    if (stat(from, &st) != 0) return MV_GONE;
+    if (stat(to, &st) == 0)   return MV_TAKEN;
+    if (rename(from, to) != 0) return MV_GONE;
     if (g_pending) --g_pending;
+    pageDrop();                          // a listing being built is out of date
     plat::log("files: %s approved %s into area %u",
               s.user, name, static_cast<unsigned>(area + 1));
-    return true;
+    return MV_OK;
 }
 
 bool doRejectQuiet(Bbs& b, Session& s, uint8_t area, const char* name) {
@@ -2785,7 +2974,7 @@ void listPending(Bbs& b, Session& s, uint8_t area) {
         if (d) {
             struct dirent* e;
             while ((e = readdir(d)) != nullptr) {
-                if (notUpload(e->d_name)) continue;
+                if (notUpload(e->d_name) || arriving(area, e->d_name)) continue;
                 unsigned long kb = 0;
                 snprintf(full, sizeof(full), "%s/%.48s", pd, e->d_name);
                 if (stat(full, &st) == 0)
@@ -2839,12 +3028,11 @@ void filesHelp(Bbs& b, Session& s, uint8_t area) {
 // A key pressed in the area and a command typed at the shell both land
 // here, so there is one implementation of each and they cannot drift.
 // ---------------------------------------------------------------------------
-void doApprove(Bbs& b, Session& s, const char* a) {
-          char buf[192], pd[160], from[224], to[224];
-          char name[kDescMax + 1] = {};
+void doApprove(Bbs& b, Session& s, const char* name) {
+          char buf[96], pd[160];
           uint8_t at = g_at[slotOf(s)];
           char dir[128];
-          if (at == 0xFF || !areaPath(at, dir, sizeof(dir))) {
+          if (at == 0xFF || !areaPath(at, dir, sizeof(dir)) || !pendPath(at, pd, sizeof(pd))) {
               s.term.color(s.tl, Color::Grey);
               s.term.text(s.tl, "Open the area first with FILES n.");
               backToArea(b, s);
@@ -2856,47 +3044,36 @@ void doApprove(Bbs& b, Session& s, const char* a) {
               backToArea(b, s);
               return;
           }
-          if (!argName(a, name, sizeof(name)) || !pendPath(at, pd, sizeof(pd))) {
-              s.term.color(s.tl, Color::LightRed);
-              s.term.text(s.tl, "APPROVE <file>");
-              backToArea(b, s);
-              return;
-          }
-          snprintf(from, sizeof(from), "%s/%s", pd, name);
-          snprintf(to,   sizeof(to),   "%s/%s", dir, name);
           // A rename on the same filesystem, which is what makes approval
           // cheap and near atomic. The file is in the area the instant this
           // returns, and was in nobody's way before it.
-          if (rename(from, to) != 0) {
+          const Move mv = pickedName(at, name) ? moveIn(s, at, name) : MV_GONE;
+          if (mv != MV_OK) {
               s.term.color(s.tl, Color::LightRed);
-              s.term.text(s.tl, "No upload by that name is waiting here.");
+              s.term.text(s.tl, mv == MV_TAKEN ? "There is a file by that name here already."
+                                               : "No upload by that name is waiting here.");
               backToArea(b, s);
               return;
           }
-          if (g_pending) --g_pending;
           // The uploader's own words go with the file. Losing them at the
           // approval step would mean the description was only ever worth
           // asking for from staff.
           char desc[kDescMax + 1];
           findDesc(pd, name, desc, sizeof(desc));
-          if (desc[0]) {
-              setDesc(dir, name, desc);
-              setDesc(pd, name, "");
-          }
-          plat::log("files: %s approved %s into area %u",
-                    s.user, name, static_cast<unsigned>(at + 1));
+          Moved m;
+          m.h[0] = bbsu::foldHash(name);
+          m.n    = 1;
+          if (desc[0]) descsFollow(pd, dir, m);
           s.term.color(s.tl, Color::LightGreen);
-          snprintf(buf, sizeof(buf), "%.48s is live. DESC it to say what it is.", name);
+          snprintf(buf, sizeof(buf), desc[0] ? "%.48s is live." : "%.48s is live. D describes it.", name);
           s.term.text(s.tl, buf);
           backToArea(b, s);
 }
 
-void doReject(Bbs& b, Session& s, const char* a) {
-          char buf[224], pd[160];
-          char name[kDescMax + 1] = {};
+void doReject(Bbs& b, Session& s, const char* name) {
+          char buf[96], pd[160];
           uint8_t at = g_at[slotOf(s)];
-          char dir[128];
-          if (at == 0xFF || !areaPath(at, dir, sizeof(dir))) {
+          if (at == 0xFF || !pendPath(at, pd, sizeof(pd))) {
               s.term.color(s.tl, Color::Grey);
               s.term.text(s.tl, "Open the area first with FILES n.");
               backToArea(b, s);
@@ -2908,30 +3085,24 @@ void doReject(Bbs& b, Session& s, const char* a) {
               backToArea(b, s);
               return;
           }
-          if (!argName(a, name, sizeof(name)) || !pendPath(at, pd, sizeof(pd))) {
-              s.term.color(s.tl, Color::LightRed);
-              s.term.text(s.tl, "REJECT <file>");
-              backToArea(b, s);
-              return;
-          }
-          snprintf(buf, sizeof(buf), "%s/%s", pd, name);
-          if (remove(buf) != 0) {
+          if (!pickedName(at, name) || !doRejectQuiet(b, s, at, name)) {
               s.term.color(s.tl, Color::LightRed);
               s.term.text(s.tl, "No upload by that name is waiting here.");
               backToArea(b, s);
               return;
           }
-          if (g_pending) --g_pending;
-          plat::log("files: %s rejected %s in area %u",
-                    s.user, name, static_cast<unsigned>(at + 1));
+          Moved m;
+          m.h[0] = bbsu::foldHash(name);
+          m.n    = 1;
+          descsFollow(pd, nullptr, m);
           s.term.color(s.tl, Color::Yellow);
-          snprintf(buf, sizeof(buf), "%s thrown away.", name);
+          snprintf(buf, sizeof(buf), "%.48s thrown away.", name);
           s.term.text(s.tl, buf);
           backToArea(b, s);
 }
 
-void doErase(Bbs& b, Session& s, const char* a) {
-          char buf[192];
+void doErase(Bbs& b, Session& s, const char* pick) {
+          char buf[224];
           uint8_t at = g_at[slotOf(s)];
           char dir[128];
           if (at == 0xFF || !areaPath(at, dir, sizeof(dir))) {
@@ -2951,15 +3122,19 @@ void doErase(Bbs& b, Session& s, const char* a) {
               backToArea(b, s);
               return;
           }
-          char name[kDescMax + 1] = {};
-          const char* r = a;
-          while (*r == ' ') ++r;
-          size_t k = 0;
-          while (*r && *r != ' ' && k + 1 < sizeof(name)) name[k++] = *r++;
-          name[k] = 0;
-          if (!safeIn(at, name)) {
+          char name[kDescMax + 1];
+          snprintf(name, sizeof(name), "%s", pick);
+          if (!pickedName(at, name)) {
               s.term.color(s.tl, Color::LightRed);
-              s.term.text(s.tl, "ERASE <file>");
+              s.term.text(s.tl, "No such file in this area.");
+              backToArea(b, s);
+              return;
+          }
+          // Not from under somebody (1.3.0): FAT frees the clusters at once,
+          // and the rest of their download would be whatever landed there.
+          if (g_x.s && g_x.sending && g_x.area == at && ieq(name, g_x.name)) {
+              s.term.color(s.tl, Color::LightRed);
+              s.term.text(s.tl, "Somebody is downloading that one now.");
               backToArea(b, s);
               return;
           }
@@ -2981,6 +3156,17 @@ void doErase(Bbs& b, Session& s, const char* a) {
           }
           plat::log("files: %s erased %s from area %u",
                     s.user, name, static_cast<unsigned>(at + 1));
+          // Its description goes with it (1.3.0): the next file by that name
+          // was listed under the old one's words. The photo areas' list is
+          // the runner's to write, as in D.
+          if (at == kAreaPhotos || at == kAreaTimed) {
+              describePhoto(at, name, "");
+          } else {
+              char desc[kDescMax + 1];
+              findDesc(dir, name, desc, sizeof(desc));
+              if (desc[0]) setDesc(dir, name, "");
+          }
+          pageDrop();
 #ifdef BBS_HAS_LCD
           if (at == kAreaSkins) skin::uploaded(name);   // the list again, and that skin off the glass
 #endif
@@ -3124,9 +3310,9 @@ bool files::sendPhoto(Bbs& b, Session& s, const char* rel, bool xmodem, uint32_t
     }
     g_where[slot] = Where::Out;         // not in the file areas: back to the prompt after
     g_at[slot]    = kAreaPhotos;
-    char arg[kDescMax + 4];
-    snprintf(arg, sizeof(arg), "%.48s%s", rel, xmodem ? " X" : "");
-    startSend(b, s, arg, now);
+    char name[kDescMax + 1];
+    snprintf(name, sizeof(name), "%.48s", rel);
+    startSend(b, s, name, xmodem, now);
     return true;
 }
 

@@ -790,14 +790,16 @@ area, so the menu cannot be used to find out which numbers are hiding
 something.
 
 Descriptions live in `FILES.BBS` inside each folder, one line per file,
-`name description`, the way every BBS did it; the board rewrites that file
+`name description`, the way every BBS did it, with a name that has a space in
+it in quotes (`"My File.txt" description`, 1.3.0); the board rewrites that file
 through a temp file and a rename, because FAT is not safe against losing
 power mid-write.
 
 Downloading and uploading are XMODEM and YMODEM, both driven from inside
 `FILES` with the keys in the table further up this page: a number downloads,
 `U` uploads. An upload lands in a staging folder and is invisible to
-everyone but staff until it is approved.
+everyone but staff until it is approved; one that breaks off part way is
+removed (1.3.0), so the same name can be sent again.
 
 Each plugin reads its own section:
 

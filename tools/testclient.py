@@ -19231,6 +19231,127 @@ def test_uploads_pending_bbs():
     return ok
 
 
+def test_files_names_and_staging():
+    """The file areas' own housekeeping, on what a sysop's laptop leaves (1.3.0).
+
+    Each part fails on 1.2.2: a file with a space in its name was cut at the
+    space, so erasing "My File.txt" erased "My"; a description was glued to
+    the last line of a FILES.BBS whose editor left it without a newline; A for
+    all left the uploader's words in staging and counted a file it could not
+    move as approved, twenty times; an upload cut off half way stayed in
+    staging looking like a whole one; and a folder of more than 253 files
+    listed itself again from the top, for ever."""
+    print("Files: names with spaces, descriptions, A for all, half uploads, long folders")
+    card = card_dir()
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD or card is None:
+        print("  SKIP  needs the host build, the sysop and a card")
+        return True
+    drop = card / "pub" / "drop"
+    pend = drop / ".pending"
+    pend.mkdir(parents=True, exist_ok=True)
+    cat, pcat = drop / "FILES.BBS", pend / "FILES.BBS"
+    kept = {p: (p.read_bytes() if p.exists() else None) for p in (cat, pcat)}
+    mine = [drop / "My", drop / "My File.txt", drop / "TAKEN.BIN", drop / "WORDS.BIN",
+            pend / "TAKEN.BIN", pend / "WORDS.BIN", pend / "HALF.BIN"]
+    many = [drop / ("Z%03d.TXT" % i) for i in range(270)]
+    (drop / "My").write_text("the wrong one\n")
+    (drop / "My File.txt").write_text("the right one\n")
+    cat.write_bytes(b"My first words, and no newline after them")
+    s = cfg_sysop("FileKeeper")
+    ok = check("staff open the drop box", enter_area(s, 5, b"[S5]"))
+    try:
+        n = number_of(s, b"My File.txt")
+        ok &= check("a name with a space is listed", n is not None)
+        area_key(s, b"d", str(n), b"empty clears it")
+        s.buf.clear()
+        s.send(b"seconds\r")
+        ok &= check("and described", s.wait_for(b"Described.", 5))
+        rows = cat.read_bytes().splitlines()
+        ok &= check("the line with no newline keeps its words, and the new one its own",
+                    b"My first words, and no newline after them" in rows and
+                    b'"My File.txt" seconds' in rows)
+        s.buf.clear()
+        s.send(b"l")
+        s.wait_for(b"Files>", 6)
+        drain(s)
+        ok &= check("the listing shows it beside the right file",
+                    any(b"My File.txt" in r and b"seconds" in r for r in plain(s.buf).split(b"\n")))
+        s.buf.clear()
+        s.send(b"e")
+        s.wait_for(b"Erase which", 4)
+        s.send(str(n).encode() + b"\r")
+        ok &= check("erasing it names the whole file", s.wait_for(b"Erase My File.txt?", 5))
+        s.send(b"y")
+        s.wait_for(b"Files>", 5)
+        s.pump(0.4)
+        ok &= check("and erases that one, not the one its first word names",
+                    not (drop / "My File.txt").exists() and (drop / "My").exists())
+        ok &= check("its description goes with it", b"My File.txt" not in cat.read_bytes())
+
+        (pend / "WORDS.BIN").write_bytes(b"w" * 64)
+        (pend / "TAKEN.BIN").write_bytes(b"new")
+        (drop / "TAKEN.BIN").write_bytes(b"old and live")
+        pcat.write_text("WORDS.BIN the uploader's own words\n")
+        ok &= check("A for all counts the one that went in",
+                    area_key(s, b"a", "a", b"1 upload approved."))
+        s.pump(0.4)
+        ok &= check("and says one could not", b"1 could not be, and still wait." in plain(s.buf))
+        ok &= check("the file of the same name is untouched",
+                    (drop / "TAKEN.BIN").read_bytes() == b"old and live" and (pend / "TAKEN.BIN").exists())
+        ok &= check("the uploader's words went with the file",
+                    (drop / "WORDS.BIN").exists() and
+                    b"WORDS.BIN the uploader's own words" in cat.read_bytes() and
+                    b"WORDS.BIN" not in pcat.read_bytes())
+        ok &= check("rejecting the other by number", area_key(s, b"r", "1", b"TAKEN.BIN thrown away."))
+
+        c = ansi_login("HalfSender")
+        ok &= check("a caller opens the drop box", enter_area(c, 5, b"[S5]"))
+        ok &= check("a name the card cannot have is refused, not sent to YMODEM",
+                    area_key(c, b"u", "FILES.BBS.", b"will not go on the card"))
+        c.pump(0.3)
+        ok &= check("an upload starts", area_key(c, b"u", "HALF.BIN", b"Start your XMODEM send"))
+        body = bytes([SOH, 1, 254]) + b"H" * 128
+        crc = _crc16(b"H" * 128)
+        c.send(body + bytes([crc >> 8, crc & 0xFF]))
+        c.pump(1.0)
+        ok &= check("and is arriving", (pend / "HALF.BIN").exists())
+        s.buf.clear()
+        s.send(b"p")
+        s.wait_for(b"Files>", 5)
+        ok &= check("P does not offer one still arriving", b"HALF.BIN" not in plain(s.buf))
+        c.close()
+        end = time.time() + 6
+        while (pend / "HALF.BIN").exists() and time.time() < end:
+            s.pump(0.2)
+        ok &= check("cut off half way, it leaves nothing in staging", not (pend / "HALF.BIN").exists())
+
+        for p in many:
+            p.write_text("z\n")
+        s.buf.clear()
+        s.send(b"l")
+        ok &= check("a folder of 270 files pages", s.wait_for(b"[More]", 8))
+        s.send(b"c")
+        ok &= check("and stops, saying there are more",
+                    s.wait_for(b"More files than one list can show.", 15))
+        s.wait_for(b"Files>", 5)
+        s.pump(1.0)
+        ok &= check("at one prompt, not back at the top", plain(s.buf).count(b"Drop") <= 1 and
+                    plain(s.buf).count(b"Files>") == 1)
+    finally:
+        for p in mine + many:
+            if p.exists():
+                p.unlink()
+        for p, was in kept.items():
+            if was is None:
+                if p.exists():
+                    p.unlink()
+            else:
+                p.write_bytes(was)
+        leave_files(s)
+        s.close()
+    return ok
+
+
 def test_camera_one_at_a_time():
     """One snapshot at a time, and the second caller is told whose (1.1.2).
 
@@ -24832,7 +24953,7 @@ ORDER_NAMES = [
     "test_lag_screens", "test_lag_files", "test_lag_forums", "test_lag_logins",
     "test_lag_login_calls", "test_lag_logoff_calls", "test_lag_last_calls", "test_lag_announce_calls",
     "test_lag_backup_get",
-    "test_mail_in_place", "test_config_one_pass", "test_space_kept", "test_uploads_pending_bbs",
+    "test_mail_in_place", "test_config_one_pass", "test_space_kept", "test_uploads_pending_bbs", "test_files_names_and_staging",
     "test_camera_one_at_a_time",
     # Destructive, and therefore last whatever else is running. The published
     # default's restore test puts the board back as it found it, and on a
