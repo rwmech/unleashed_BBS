@@ -24011,9 +24011,9 @@ def test_serial_line_pause_idle():
     """A paused screen and the idle limit (1.3.0). Pausing is a key press, so
     the limit runs from the pause rather than from the key before it, and a
     terminal left paused is hung up all the same, in the chat room too, where
-no idle clock runs. A catch for the first: before, a caller who paused
-    40 s into a one minute limit was cut off 20 s later, which also kept the
-    old build from ever reaching the room part of this test."""
+    no idle clock runs. A catch for the first: before, a caller who paused
+    40 s into a one minute limit was cut off 20 s later. The room is
+    test_serial_line_pause_room's catch."""
     def body(tmp, t, port, pin):
         ok = check("the line answers", serial_call(t))
         ok &= check("and logs in", login(t, "SerialPause"))
@@ -24035,6 +24035,83 @@ no idle clock runs. A catch for the first: before, a caller who paused
         ok &= check("and frees its node", re.search(rf"node {MAX_NODES} HANGUP", log) is not None)
         return ok
     return serial_test("a paused screen and the idle limit", {"line_flow": "xonxoff"}, body)
+
+
+def test_serial_line_pause_room():
+    """A terminal paused in the chat room and left (1.3.0): the pause has the
+    line's idle limit there too, where no idle clock runs. A catch: before,
+    it kept the node until the call limit."""
+    def body(tmp, t, port, pin):
+        ok = check("the line answers", serial_call(t))
+        ok &= check("and logs in", login(t, "SerialRoom"))
+        t.buf.clear()
+        t.send(b"chat\r")
+        ok &= check("into the room, listed in it", t.wait_for(b"SerialRoom", 6))
+        t.pump(board_secs(2))
+        t.send(b"\x13")
+        ok &= check("left paused, the line hangs up",
+                    "No key for a while" in copy_log(tmp, "No key for a while", board_secs(60) + 8))
+        return ok
+    return serial_test("paused in the chat room", {"line_flow": "xonxoff"}, body)
+
+
+def test_serial_line_refused_once():
+    """A carrier that stays up on a shut down board (1.3.0) is told so once,
+    not every five seconds for as long as it is up. A catch."""
+    def body(tmp, t, port, pin):
+        if not PASSWORD:
+            print("  SKIP  needs the sysop password")
+            return True
+        s = Caller(ansi=True, port=port)
+        s.wait_for(b"Enter your handle", 10)
+        login(s, "SerialDown")
+        s.send(f"bye {PASSWORD}\r".encode())
+        ok = check("a sysop over telnet", s.wait_for(b"SysOp node", 6))
+        s.pump(1)
+        s.send(b"shutdown 10\r")
+        ok &= check("shuts the board down",
+                    "SHUTDOWN complete" in copy_log(tmp, "SHUTDOWN complete", board_secs(10) + 8))
+        pin(13, "0")
+        t.pump(board_secs(18) + 1)
+        ok &= check("the carrier is told once", t.buf.count(b"has been shut down") == 1)
+        s.close()
+        return ok
+    return serial_test("a carrier left up on a board shut down",
+                       {"line_hangup": "dcd", "line_pin": "13"}, body, pins={13: "1"})
+
+
+def test_serial_set_until_start():
+    """SERIAL SET lasts until the plugin next starts (1.3.0), as documented,
+    on a board whose file names no speed. A catch: the speed outlived it."""
+    print("Serial bridge: SERIAL SET until the next start")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop password")
+        return True
+    port = PORT + 4484
+    tmp = copy_data()
+    cfg = tmp / "data" / "user" / "system.cfg"
+    cfg.write_text(re.sub(r"(?m)^(baud|format)\s*=.*\n", "", cfg.read_text()))
+    proc = start_copy(tmp, (str(port),))
+    try:
+        copy_log(tmp, "serial: rx", 30)
+        s = Caller(ansi=True, port=port)
+        s.wait_for(b"Enter your handle", 10)
+        login(s, "SerialSet")
+        s.send(f"bye {PASSWORD}\r".encode())
+        ok = check("a sysop", s.wait_for(b"SysOp node", 6))
+        s.pump(1)
+        s.send(b"serial set 9600 7E1\r")
+        ok &= check("sets the speed", s.wait_for(b"9600 7E1", 5))
+        text = cfg.read_text()
+        cfg.write_text(text.replace("[plugin:serial]", "[plugin:serial]\nline_idle = 9", 1))
+        ok &= check("the plugin starts again", cfg_reload(s))
+        s.buf.clear()
+        s.send(b"serial status\r")
+        ok &= check("at the speed it ships with", s.wait_for(b"115200 8N1", 5))
+        s.close()
+        return ok
+    finally:
+        stop_copy(proc, tmp)
 
 
 def test_serial_line_petscii():
@@ -24803,6 +24880,7 @@ ORDER_NAMES = [
     "test_serial_line_modem_words", "test_serial_line_carrier_bounce", "test_serial_line_seven_bits",
     "test_serial_line_slow_login", "test_serial_line_dtr_released", "test_serial_line_staff_idle",
     "test_serial_line_locked_question",
+    "test_serial_line_pause_room", "test_serial_line_refused_once", "test_serial_set_until_start",
     "test_motd", "test_idle_login", "test_busy",
     "test_screens", "test_exit_screen", "test_welcome_connecting", "test_paced_chatin",
     "test_seeded_screens_follow",
