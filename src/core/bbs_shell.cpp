@@ -482,6 +482,7 @@ bool Bbs::listRow(Session& s) {
         case ListKind::Calls: return rowCalls(s);
         case ListKind::Screens: return rowScreens(s);     // bbs_screens.cpp (1.1.0)
         case ListKind::Hardware: return rowHardware(s);   // bbs_hardware.cpp (1.1.1)
+        case ListKind::Config: return rowConfig(s);       // bbs_sysop.cpp (1.3.0)
         case ListKind::PlugRows: {
             const Plugin* p = plugins::at(s.listPlugin);
             if (!p || !p->rows || !plugins::running(s.listPlugin)) return false;

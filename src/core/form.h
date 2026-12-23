@@ -216,15 +216,30 @@ private:
     // The 40 column values are the ones this form has always used, so a C64
     // draws exactly what it did.
     static constexpr uint8_t kLabelCol = 2;
-    static uint8_t boxCol(const Term& t)    { return wide(t) ? 23 : 12; }
-    static uint8_t boxW(const Term& t)      { return wide(t) ? 56 : 27; }
+    //
+    // Of the width the form was DRAWN at (wide_, set by begin), not the one
+    // the terminal has now. A window dragged across 80 columns while a form
+    // is open changes cols() between one key and the next, and the rows, the
+    // labels and what is already on the screen all belong to the old layout:
+    // the boxes then moved eleven columns under labels that had not, and a
+    // textarea of four rows was drawn over the field below it (1.3.0).
+    uint8_t boxCol() const    { return wide_ ? 23 : 12; }
+    uint8_t boxW() const      { return wide_ ? 56 : 27; }
     // A textarea keeps its size, 148 characters, which is BBS_PROFILE_MAX:
     // four rows of 37 on a C64, two of 74 at 80.
-    static uint8_t areaW(const Term& t)     { return wide(t) ? 74 : 37; }
-    static uint8_t areaRows(const Term& t)  { return wide(t) ? 2 : 4; }
-    static uint8_t statusW(const Term& t)   { return wide(t) ? kStatusWide : kStatusNarrow; }
+    uint8_t areaW() const     { return wide_ ? 74 : 37; }
+    uint8_t areaRows() const  { return wide_ ? 2 : 4; }
+    uint8_t statusW() const   { return wide_ ? kStatusWide : kStatusNarrow; }
     // Line mode: how much of a current value "[...]" shows before "...".
-    static uint8_t shownCut(const Term& t)  { return wide(t) ? 60 : 20; }
+    // Less where the prompt also says how to clear it, so the whole prompt
+    // stays on one line of the terminal.
+    static uint8_t shownCut(const Term& t, size_t label, bool clears) {
+        const uint8_t most = wide(t) ? 60 : 20;
+        if (!clears) return most;
+        const size_t taken = label + 15;            // " [", ", - clears" and "]: "
+        const size_t room  = lineWidth(t) > taken + 4 ? lineWidth(t) - taken : 4;
+        return room < most ? static_cast<uint8_t>(room) : most;
+    }
 
     bool positional(const Term& t) const { return t.isAnsi() || t.isPet(); }
 
@@ -235,6 +250,7 @@ private:
     void setFocus(uint8_t next, Term& t, Timeline& tl);
     uint8_t nextFocus(int dir) const;
     static bool cycle(FormField& f, int k);
+    static bool wordOn(FormField& f, uint8_t have, int k);
     Res  keyPositional(int k, Term& t, Timeline& tl);
 
     // line mode
@@ -257,4 +273,5 @@ private:
     // been four with the padding, twelve times over.
     enum : uint8_t { AskNone, AskSave, AskOwner, AskYes };
     uint8_t     ask_        = AskNone;
+    bool        wide_       = false;    // the layout begin drew (in the padding)
 };

@@ -474,7 +474,8 @@ Colours page.
 A field that steps through words (a level, yes or no, an effect) takes the
 word's first letter, and the same letter again steps to the next word that
 starts with it: `c` twice on a level is `co2` then `co1`. On a plain ASCII
-terminal the letter shows the word it picked and Enter keeps it. There the
+terminal the letter shows the word it picked and Enter keeps it, and the word
+may be typed out (1.3.0): `staff` is staff, `co1` is co1. There the
 choices are also listed, numbered, above the question (`1 all  2 users  3
 staff ...`), and a number and Enter picks that one (1.1.0): a letter cannot
 reach every choice of a long list such as the timezones. A number that is

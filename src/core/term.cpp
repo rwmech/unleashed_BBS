@@ -428,6 +428,11 @@ void Term::pen(ByteSink& o, uint8_t p) {
         bar  = isPet() ? k.petBar : k.bar;
         if (k.bar) bg = k.ansiBarBg;
     }
+    // Ink on its own colour cannot be read at all: a caller's red text on Hot
+    // Dog Stand's red screen, or a Custom theme with a role left black, which
+    // could take the page that would put it right with it. The bright one of
+    // the pair is the nearest thing that shows (1.3.0).
+    if (fg == bg) bold = true;
     if (isPet()) {
         if ((fl_ & FL_BAR) && !bar) {
             o.putc(0x92);                       // the bar ends here
@@ -618,6 +623,10 @@ void Term::eraseBack(ByteSink& o, uint8_t n) {
         onGround(o, "\x1b[K");
         return;
     }
+    // The space is drawn in the current background, so under a bar role (Hot
+    // Dog Stand's risk, a black box) each one left a black hole in the red
+    // (1.3.0).
+    if (isAnsi()) { onGround(o, "\b \b"); return; }       // n is 1
     putRepeat(o, "\b \b", n);
 }
 
