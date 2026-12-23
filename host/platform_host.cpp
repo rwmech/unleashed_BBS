@@ -1094,6 +1094,14 @@ bool chipTemp(int& tenthsC) { tenthsC = 415; return true; }
 //                      next snap is refused for memory.
 //   BBS_CAM_DMA=<n>    the largest DMA block free (default 65536)
 //   BBS_CAM_INTERNAL=<n> internal RAM free (default 98304)
+//   BBS_CAM_POWER=<ms> play a board whose PWDN line is a power switch (the
+//                      ESP32-S3-ETH, BBS_CAM_PWDN_IS_POWER): the supply must
+//                      stay off this long, board ms, before a bring-up. Each
+//                      bring-up logs "cam-power: on after N ms off", or
+//                      "cam-power: TOO SOON" when it was not waited out.
+//   BBS_CAM_NOSENSOR=<list> with BBS_CAM_POWER, the bring-ups that find no
+//                      sensor, as "2" or "2,4-5", counted from 1 (the look
+//                      for the sensor at start is the first)
 //
 // The flash pin is logged, "cam-pin 13 high", which is how the tests see it
 // go high and low around the exposure.
@@ -1110,12 +1118,54 @@ uint32_t envMs(const char* name, uint32_t dflt) {
     const char* v = getenv(name);
     return v && *v ? static_cast<uint32_t>(strtoul(v, nullptr, 10)) : dflt;
 }
+// The power switch (BBS_CAM_POWER), written by the worker, read by the loop.
+std::atomic<bool>     g_camPowered{ false };
+std::atomic<bool>     g_camWasOn{ false };
+std::atomic<uint32_t> g_camOffAt{ 0 };
+std::atomic<bool>     g_camNoSensor{ false };
+int                   g_camUps = 0;        // bring-ups so far, for BBS_CAM_NOSENSOR
+
+// inList: n is in "2,4-5".
+bool inList(const char* v, int n) {
+    while (v && *v) {
+        char* end = nullptr;
+        const long a = strtol(v, &end, 10);
+        long b = a;
+        if (end == v) return false;
+        if (*end == '-') b = strtol(end + 1, &end, 10);
+        if (n >= a && n <= b) return true;
+        v = *end == ',' ? end + 1 : nullptr;
+    }
+    return false;
+}
+
+void camPowerOff() {
+    if (g_camPowered.load()) {
+        g_camOffAt.store(plat::millis());
+        g_camWasOn.store(true);
+    }
+    g_camPowered.store(false);
+}
 }   // namespace
 
 bool camOpen(const CamCfg& c, char* err, size_t errLen) {
     (void)c;
     if (err && errLen) err[0] = '\0';
+    g_camNoSensor.store(false);
+    if (envMs("BBS_CAM_POWER", 0) && !g_camPowered.load()) {
+        const uint32_t left = camPowerWaitMs();
+        if (left) plat::log("cam-power: TOO SOON by %u ms", static_cast<unsigned>(left));
+        else if (g_camWasOn.load())
+            plat::log("cam-power: on after %u ms off", static_cast<unsigned>(plat::since(plat::millis(), g_camOffAt.load())));
+        g_camPowered.store(true);
+    }
     usleep(wallMs(envMs("BBS_CAM_MS", 200)) * 1000u);     // board ms, BBS_FAST_TIMERS
+    if (inList(getenv("BBS_CAM_NOSENSOR"), ++g_camUps)) {
+        g_camNoSensor.store(envMs("BBS_CAM_POWER", 0) != 0);
+        camPowerOff();
+        if (err && errLen) snprintf(err, errLen, "%s", "no camera found: check the ribbon");
+        return false;
+    }
     const char* f = getenv("BBS_CAM_FAIL");
     if (f && !strcmp(f, "1")) {
         if (err && errLen) snprintf(err, errLen, "%s", "no camera found: check the ribbon");
@@ -1165,10 +1215,18 @@ bool camGrab(const uint8_t*& buf, size_t& len, uint16_t& w, uint16_t& h) {
 }
 
 void camRelease() {}
-void camClose() { g_camUp = false; g_camHeld = false; }
-uint32_t camPowerWaitMs() { return 0; }    // no power switch on the host's camera
-bool camRestart(const CamCfg& c, char* err, size_t errLen) { camClose(); return camOpen(c, err, errLen); }
-bool camNoSensor() { return false; }
+void camClose() { g_camUp = false; g_camHeld = false; camPowerOff(); }
+uint32_t camPowerWaitMs() {                // 0 without BBS_CAM_POWER: no power switch
+    const uint32_t need = envMs("BBS_CAM_POWER", 0);
+    if (!need || g_camPowered.load() || !g_camWasOn.load()) return 0;
+    const uint32_t off = plat::since(plat::millis(), g_camOffAt.load());
+    return off < need ? need - off : 0;
+}
+bool camRestart(const CamCfg& c, char* err, size_t errLen) {
+    g_camUp = g_camHeld = false;           // the supply stays on, as on the board
+    return camOpen(c, err, errLen);
+}
+bool camNoSensor() { return g_camNoSensor.load(); }
 uint32_t camDmaLargest() { return g_camHeld ? 0 : envMs("BBS_CAM_DMA", 65536); }
 uint32_t camInternalFree() { return envMs("BBS_CAM_INTERNAL", 98304) - (g_camHeld ? 40000u : 0u); }
 bool camRaw() { return false; }            // the host's frames are JPEG-shaped

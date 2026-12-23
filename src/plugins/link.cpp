@@ -953,7 +953,7 @@ void cmdList(Bbs& b, Session& s) {
             if (!e.peerUsed(i)) continue;
             const ulink::PeerStats& st = e.peerStats(i);
             char heard[8] = "-", shared[24];
-            if (st.lastHeard) ago(now - st.lastHeard, heard, sizeof(heard));
+            if (st.lastHeard) ago(plat::since(now, st.lastHeard), heard, sizeof(heard));   // the runner stamps it
             sharedText(i, wide, shared, sizeof(shared));
             if (wide) {
                 snprintf(line, sizeof(line), " %u  %-16.16s %-8s %-6s %4d  %-5s  %-7s  %s", i + 1u, c->meta[i].name,

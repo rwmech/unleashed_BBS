@@ -10689,6 +10689,278 @@ def test_camera_failed_start():
     return ok
 
 
+def _power_board(port, env, card, keys=None):
+    """A copy of this camera board whose camera has a power switch, as the
+    ESP32-S3-ETH's has (the stub's BBS_CAM_POWER), with callers' snaps on.
+    Returns (tmp, proc) once it listens."""
+    tmp = copy_data()
+    _photo_cfg(tmp, top={"photos_per_hour": "20", "photos_per_day": "20"},
+               sections={"plugin:camera": dict({"enabled": "yes", "snap": "users"}, **(keys or {}))})
+    proc = start_copy(tmp, (str(port),), dict({"BBS_SD_DIR": str(card)}, **env))
+    copy_log(tmp, f"listening on {port},")
+    return tmp, proc
+
+
+def _saved(tmp):
+    """How many callers' photos the copy's console says were saved."""
+    return len(re.findall(r"camera: SNAP-\S+ \d+x\d+ \d+ bytes", _copy_text(tmp)))
+
+
+def _saved_wait(tmp, want, secs):
+    end = time.time() + secs
+    while time.time() < end and _saved(tmp) < want:
+        time.sleep(0.1)
+    return _saved(tmp)
+
+
+def test_camera_power_hold():
+    """The power switch's off time (1.2.1-eth.9, untested until 1.3.0). A
+    camera whose supply was cut a moment ago is not brought up again until
+    it has been off long enough, and the wait is the camera's own phase. A
+    snap inside it waits and is taken; a caller who hangs up in it still has
+    their photo saved and leaves the camera free; a CONFIG save hands
+    the caller back and does not leave the camera "in use by the board" for
+    the rest of the off time (it did: the survey that only tidies the card
+    was held too); a camera switched off in it lets the card go."""
+    print("The camera: its power held off between snaps")
+    if HOST_BOARD not in CAM_BOARD or not PASSWORD:
+        print("  SKIP  needs tools/harness.sh --board fncam")
+        return True
+    import shutil
+    import tempfile
+    card = pathlib.Path(tempfile.mkdtemp(prefix="bbs-camcard-"))
+    port = PORT + 4620
+    tmp, proc = _power_board(port, {"BBS_CAM_POWER": "6000", "BBS_CAM_MS": "200"}, card)
+    ok = True
+    s = c = None
+    try:
+        ok &= check("the look for the sensor at start does not wait",
+                    "found at start" in copy_log(tmp, "found at start", 6))
+        s, on = copy_sysop("PowerDesk", port)
+        ok &= check("the sysop on the copy", on)
+        c = ansi_login("PowerCam", port=port)
+        got = snap(c, secs=board_secs(14) + 4)
+        ok &= check("a snap is taken", b"Photo saved" in got)
+        c.send(b"n")
+        c.wait_for(b"Main", 4)
+        drain(c)
+        t0 = time.time()
+        got = snap(c, secs=board_secs(14) + 4)
+        ok &= check("one straight after waits for the supply and is taken",
+                    b"Photo saved" in got and time.time() - t0 >= board_secs(4))
+        log = _copy_text(tmp)
+        offs = [int(x) for x in re.findall(r"cam-power: on after (\d+) ms off", log)]
+        ok &= check("the supply was off its whole time before each bring-up",
+                    len(offs) >= 2 and min(offs) >= 6000 and "TOO SOON" not in log)
+        c.send(b"n")
+        c.wait_for(b"Main", 4)
+        drain(c)
+
+        # A caller hanging up in the hold: their photo is still saved.
+        had = _saved(tmp)
+        c.send(b"snapshot\r")
+        ok &= check("a snap in the hold is counted at once", c.wait_for(b"this hour", 4))
+        c.close()
+        c = None
+        ok &= check("the caller gone, the photo is saved all the same",
+                    _saved_wait(tmp, had + 1, board_secs(12) + 4) == had + 1)
+
+        # A CONFIG save with a snap on the way: the caller is handed back, and
+        # the start's tidying does not hold the camera. (The login above
+        # outlasts the off time, so this snap may be past its hold.)
+        c = ansi_login("PowerCam", port=port)
+        drain(c)
+        c.buf.clear()
+        c.send(b"snapshot\r")
+        c.wait_for(b"this hour", 4)
+        _photo_cfg(tmp, sections={"plugin:camera": {"enabled": "yes", "snap": "users", "quality": "11"}})
+        cfg_reload(s)
+        ok &= check("a CONFIG save with a snap on the way gives the caller the prompt back", c.wait_for(b"Main", 5))
+        drain(c)
+        time.sleep(board_secs(0.5))
+        got = snap(c, secs=board_secs(14) + 4)
+        ok &= check("and the camera is free at once, not held by the board's tidying",
+                    b"in use by the board" not in got and b"Photo saved" in got)
+        if b"Photo saved" in got:
+            c.send(b"n")
+            c.wait_for(b"Main", 4)
+        drain(c)
+
+        # The camera switched off in the hold: the card can go.
+        c.send(b"snapshot\r")
+        c.wait_for(b"this hour", 4)
+        _photo_cfg(tmp, sections={"plugin:camera": {"enabled": "no"}})
+        cfg_reload(s)
+        time.sleep(board_secs(1))
+        drain(s)
+        s.buf.clear()
+        s.send(b"sd unmount\r")
+        s.wait_for(b"Main", 5)
+        s.pump(0.3)
+        ok &= check("switched off in the hold, the card is not held for it",
+                    b"The camera is saving" not in plain(s.buf) and b"nmounted" in plain(s.buf))
+    finally:
+        for x in (c, s):
+            if x:
+                x.close()
+        stop_copy(proc, tmp)
+        shutil.rmtree(card, ignore_errors=True)
+    return ok
+
+
+def test_camera_power_retry():
+    """A power-switched sensor that does not answer is tried once more after
+    a full power-off, and once only (1.2.1-eth.9, untested until 1.3.0). The
+    stub's second bring-up finds nothing and the third does: the snap is
+    taken. The fourth and fifth find nothing: the caller is told, and there
+    was no sixth. A camera switched off while its retry was owed used to
+    count as busy until it was switched on again, and SD UNMOUNT was refused
+    for good."""
+    print("The camera: one more try after a full power-off")
+    if HOST_BOARD not in CAM_BOARD or not PASSWORD:
+        print("  SKIP  needs tools/harness.sh --board fncam")
+        return True
+    import shutil
+    import tempfile
+    card = pathlib.Path(tempfile.mkdtemp(prefix="bbs-camcard-"))
+    port = PORT + 4624
+    tmp, proc = _power_board(port, {"BBS_CAM_POWER": "2000", "BBS_CAM_MS": "200", "BBS_CAM_NOSENSOR": "2,4-5"}, card)
+    ok = True
+    c = s = None
+    try:
+        copy_log(tmp, "found at start", 6)
+        c = ansi_login("RetryCam", port=port)
+        got = snap(c, secs=board_secs(14) + 4)
+        again = "no sensor answered; once more after its power has been off"
+        ok &= check("no sensor, then one on the second try: the photo is taken", b"Photo saved" in got)
+        ok &= check("the console says it tried again, once", _copy_text(tmp).count(again) == 1)
+        c.send(b"n")
+        c.wait_for(b"Main", 4)
+        drain(c)
+        got = snap(c, secs=board_secs(14) + 4)
+        ok &= check("none on either try: the caller is told", b"No photo: no camera found" in got)
+        time.sleep(board_secs(4))
+        log = _copy_text(tmp)
+        ok &= check("and it was tried twice, not again and again",
+                    log.count(again) == 2 and log.count("cam-power: on after") == 4)
+        ok &= check("never before the supply had been off its time", "TOO SOON" not in log)
+        drain(c)
+        got = snap(c, secs=board_secs(14) + 4)
+        ok &= check("the next snap is taken", b"Photo saved" in got)
+        c.close()
+        c = None
+    finally:
+        if c:
+            c.close()
+        stop_copy(proc, tmp)
+
+    # Switched off while the worker is finding no sensor.
+    port = PORT + 4628
+    tmp, proc = _power_board(port, {"BBS_CAM_POWER": "2000", "BBS_CAM_MS": "9000", "BBS_CAM_NOSENSOR": "2"}, card)
+    try:
+        copy_log(tmp, "found at start", board_secs(12) + 4)
+        s, on = copy_sysop("RetryDesk", port)
+        c = ansi_login("RetryCam", port=port)
+        drain(c)
+        c.send(b"snapshot\r")
+        c.wait_for(b"this hour", 4)
+        time.sleep(board_secs(3))                    # past the hold, into the bring-up
+        _photo_cfg(tmp, sections={"plugin:camera": {"enabled": "no"}})
+        cfg_reload(s)
+        ok &= check("switched off part way: the worker asks for its second try",
+                    on and "once more after its power" in copy_log(tmp, "once more after its power", board_secs(12) + 4))
+        time.sleep(1.0)
+        drain(s)
+        s.buf.clear()
+        s.send(b"sd unmount\r")
+        s.wait_for(b"Main", 5)
+        s.pump(0.3)
+        ok &= check("and the card is not held for a try that will not come",
+                    b"The camera is saving" not in plain(s.buf) and b"nmounted" in plain(s.buf))
+    finally:
+        for x in (c, s):
+            if x:
+                x.close()
+        stop_copy(proc, tmp)
+        shutil.rmtree(card, ignore_errors=True)
+    return ok
+
+
+def test_camera_set_values():
+    """CAMERA SET refuses what the camera cannot take, and changes nothing
+    (1.3.0): a figure outside its range, a word that is neither yes nor no
+    (it was saved as typed and taken as no), and the flash pin, which CONFIG
+    checks against what else holds it and CAMERA SET did not. And a busy
+    camera does not tell a caller that a hidden sysop is on."""
+    print("CAMERA SET: what it refuses")
+    if HOST_BOARD not in CAM_BOARD or not PASSWORD:
+        print("  SKIP  needs tools/harness.sh --board fncam")
+        return True
+    import shutil
+    import tempfile
+    card = pathlib.Path(tempfile.mkdtemp(prefix="bbs-camcard-"))
+    port = PORT + 4632
+    tmp, proc = _power_board(port, {"BBS_CAM_MS": "4000"}, card)
+    ok = True
+    c = s = None
+
+    def put(line):
+        drain(s)
+        s.buf.clear()
+        s.send(b"camera set " + line + b"\r")
+        wait_any(s, [b"live now.", b"not a value", b"CONFIG camera."], 5)
+        s.pump(0.3)
+        return plain(s.buf)
+
+    try:
+        copy_log(tmp, "found at start", board_secs(6) + 4)
+        s, on = copy_sysop("SetDesk", port)
+        ok &= check("a yes or no setting takes a no", on and b"Set watermark = no, live now." in put(b"watermark no"))
+        for line in (b"watermark maybe", b"pic_flip", b"quality 41", b"quality 3", b"pic_bright 3", b"tl_sec 60",
+                     b"tl_min 99999999999999999999", b"size huge", b"nosuch 1"):
+            ok &= check(f"CAMERA SET {line.decode()} is refused", b"not a value the camera takes" in put(line))
+        text = (tmp / "data" / "user" / "system.cfg").read_text()
+        ok &= check("and none of them is in the file",
+                    not re.search(r"(?m)^\s*(pic_flip|quality|pic_bright|tl_sec|tl_min|size|nosuch)\s*=", text)
+                    and "maybe" not in text)
+        got = put(b"flash_pin " + CB["pin"].encode())
+        ok &= check("the flash pin is CONFIG's to set", b"Set the flash pin in CONFIG camera." in got)
+        ok &= check("and so is pin mode", b"Set the flash pin in CONFIG camera." in put(b"flash_mode pin"))
+        ok &= check("the flash off is not", b"live now." in put(b"flash_mode off"))
+
+        # A hidden sysop's snap, and a caller asking for one meanwhile.
+        c = ansi_login("SetCaller", port=port)
+
+        def busy_word(verb):
+            drain(s)
+            s.send(verb + b"\r")
+            s.pump(0.6)
+            drain(s)
+            s.buf.clear()
+            s.send(b"snapshot\r")
+            s.pump(0.4)
+            drain(c)
+            c.buf.clear()
+            c.send(b"snapshot\r")
+            c.wait_for(b"in a minute", 4)
+            c.pump(0.2)
+            got = plain(c.buf)
+            if s.wait_for(b"Download it now?", board_secs(8) + 6):
+                s.send(b"n")
+                s.wait_for(b"Main", 4)
+            return got
+
+        ok &= check("a sysop who shows is named by their node", b"in use by node 0" in busy_word(b"show"))
+        ok &= check("a hidden one is not", b"in use by the board" in busy_word(b"hide"))
+    finally:
+        for x in (c, s):
+            if x:
+                x.close()
+        stop_copy(proc, tmp)
+        shutil.rmtree(card, ignore_errors=True)
+    return ok
+
+
 def test_announce_camera():
     """The directory's camera badge (1.1.0): announce's features carry
     "camera" only on a camera board, only while the camera plugin runs, and
@@ -24884,6 +25156,7 @@ ORDER_NAMES = [
     "test_camera",
     "test_camera_registry",
     "test_camera_failed_start",
+    "test_camera_power_hold", "test_camera_power_retry", "test_camera_set_values",
     "test_camera_silent",
     "test_announce_camera",
     "test_config_wifi_live", "test_config_network", "test_cgnat_local", "test_config_announce_outside",
