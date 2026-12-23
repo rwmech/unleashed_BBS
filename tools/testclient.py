@@ -25994,6 +25994,87 @@ def test_ham_kpc3_silent():
     return ok
 
 
+def ham_kpc3_until(tnc, tmp, done, secs):
+    end = time.time() + secs
+    while time.time() < end and not done(copy_text(tmp)):
+        tnc.pump(0.05)
+    return copy_text(tmp)
+
+
+def test_ham_kpc3_monitor():
+    """Packets on a KPC-3 Plus's monitor that hold its questions' words are
+    not answered. They were, at any step: a * went out ahead of the next
+    command and spoiled it."""
+    print("Packet radio: a KPC-3 Plus that is monitoring traffic")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 4404, model="kantronics", start="monitor")
+    ok = True
+    try:
+        ham_kpc3_until(tnc, tmp, lambda _: len(tnc.params) == 5, 30)
+        ok &= check("its monitor printed packets on the way", tnc.heard >= 2)
+        ok &= check("and it is in KISS, the timing set", tnc.kiss_on and len(tnc.params) == 5)
+        ok &= check("no command had an answer in front of it",
+                    not [c for c in tnc.commands if "*" in c or "N0CALL" in c])
+        log = copy_text(tmp)
+        ok &= check("the console does not call it a TNC with no settings", "no settings" not in log)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_kpc3_retry():
+    """A prompt after RESET is a TNC that is not in KISS: said, and tried again.
+    It was called "in KISS mode", on a radio that heard nothing."""
+    print("Packet radio: a KPC-3 Plus still at cmd: after RESET")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    ok = True
+    tnc, tmp, proc = ham_board(PORT + 4405, model="kantronics", start="spoiled")
+    try:
+        log = ham_kpc3_until(tnc, tmp, lambda t: "ham: TNC in KISS mode" in t, 30)
+        ok &= check("one spoiled INTFACE KISS: said", log.count("it is not in KISS") == 1)
+        ok &= check("tried again, and in KISS", tnc.kiss_on and tnc.commands.count("RESET") == 2)
+        ok &= check("said only then", 0 <= log.find("it is not in KISS") < log.find("ham: TNC in KISS mode"))
+        st = tnc.station("Q0TEST-4")
+        ok &= check("a station can connect", st.connect() and st.expect(b"Main:", 30))
+        st.disconnect()
+    finally:
+        ham_done(tnc, tmp, proc)
+    tnc, tmp, proc = ham_board(PORT + 4406, model="kantronics", start="stubborn")
+    try:
+        ham_kpc3_until(tnc, tmp, lambda t: "trying again every minute" in t, 40)
+        log = ham_kpc3_until(tnc, tmp, lambda _: tnc.commands.count("RESET") >= 5, board_secs(150))
+        ok &= check("never in KISS: tried again after the third as well", tnc.commands.count("RESET") >= 5)
+        ok &= check("said three times, not for ever", log.count("it is not in KISS") == 3)
+        ok &= check("and never called in KISS", "ham: TNC in KISS mode" not in log)
+        ok &= check("no timing frames typed at its prompt", not [c for c in tnc.commands if "\xc0" in c.lower()])
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_kpc3_deaf():
+    """A TNC that cannot hear the board asks its baud rate for ever, and every
+    question used to start the wait again, so nothing was ever said."""
+    print("Packet radio: a KPC-3 Plus that cannot hear the board")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 4407, model="kantronics", start="deaf")
+    ok = True
+    try:
+        log = ham_kpc3_until(tnc, tmp, lambda t: "ham: no answer from the TNC" in t, board_secs(80) + 10)
+        ok &= check("it was answered more than once", tnc.stars >= 3)
+        ok &= check("and then called silent, with the wiring named", "ham: no answer from the TNC: check its wiring" in log)
+        ok &= check("never in KISS", "ham: TNC in KISS mode" not in log)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
 def test_ham_lines_full():
     """With one radio line, a second station is told and let go."""
     print("Packet radio: more stations than radio lines")
@@ -26188,7 +26269,8 @@ ORDER_NAMES = [
     "test_config_serial_rows", "test_config_chat_colours", "test_config_announce_desc",
     "test_config_pin_holders", "test_config_forums_grow", "test_config_warn_levels",
     "test_ham_guest", "test_ham_login", "test_ham_wrong", "test_ham_hangup_strikes",
-    "test_ham_lossy", "test_ham_tnc2", "test_ham_kpc3", "test_ham_kpc3_silent", "test_ham_lines_full", "test_ham_beacon", "test_ham_pass_row",
+    "test_ham_lossy", "test_ham_tnc2", "test_ham_kpc3", "test_ham_kpc3_silent",
+    "test_ham_kpc3_monitor", "test_ham_kpc3_retry", "test_ham_kpc3_deaf", "test_ham_lines_full", "test_ham_beacon", "test_ham_pass_row",
     "test_ham_pass_refused_save", "test_ham_beside_serial",
     "test_ham_blank_answer", "test_ham_claim_cleared", "test_ham_takes_no_calls",
     "test_serial", "test_serial_line", "test_serial_line_dcd", "test_serial_line_local", "test_serial_line_xoff",

@@ -118,7 +118,11 @@ struct State {
     bool          ready = false;     // in KISS, parameters sent
     kiss::Ear     ear;               // what the TNC says on the way into KISS
     bool          prompted = false;  // it showed cmd: since the step was sent
-    bool          asked = false;     // it asked for its baud rate or callsign (logged once)
+    bool          atCmd = false;     // it showed cmd: since the plugin started: its questions are over
+    uint8_t       asked = 0;         // times it asked for its baud rate or callsign
+    uint8_t       fails = 0;         // times it was still at cmd: after the RESET
+    uint16_t      hold = 0;          // ms from stepAt before the way in is tried again
+    uint32_t      heardAt = 0;       // when it last said anything
     bool          mute = false;      // the preset never saw a prompt, and nothing has come since
     uint32_t      beaconAt = 0;
     bool          beaconSent = false;
@@ -506,15 +510,17 @@ void stop() {
 
 // hearTnc: what the TNC said before KISS. A Kantronics fresh from the factory
 // (or a hard reset) asks for a "*" at the speed it can be read at, then for a
-// callsign; the board answers both, with its own call less the SSID. Each
-// answer starts the step's wait again. Nothing is answered for another
-// model, and in KISS nothing here runs.
+// callsign; the board answers both, with its own call less the SSID. The
+// first few answers start the step's wait again, and no more than that: a
+// TNC that cannot hear the board asks for ever, and has to be called silent.
+// Once it has shown cmd: it has nothing to ask, and the same words are then
+// somebody's packet on its monitor: an answer would spoil the next command.
+// Nothing is answered for another model, and in KISS nothing here runs.
 void hearTnc(kiss::Said said, uint32_t now) {
     if (said == kiss::Said::Nothing) return;
-    if (said == kiss::Said::Prompt) { g->prompted = true; return; }
-    if (cfg().model != kiss::Model::Kantronics) return;
+    if (said == kiss::Said::Prompt) { g->prompted = g->atCmd = true; return; }
+    if (cfg().model != kiss::Model::Kantronics || g->atCmd) return;
     if (!g->asked) plat::log("ham: a TNC with no settings: giving it the baud rate and a callsign");
-    g->asked = true;
     if (said == kiss::Said::Baud) {
         txQueue(reinterpret_cast<const uint8_t*>("*"), 1);
     } else {
@@ -522,7 +528,16 @@ void hearTnc(kiss::Said said, uint32_t now) {
         txQueue(reinterpret_cast<const uint8_t*>(c), strcspn(c, "-"));
         txQueue(reinterpret_cast<const uint8_t*>("\r"), 1);
     }
-    g->stepAt = now;
+    if (g->asked < 3) { ++g->asked; g->stepAt = now; }
+}
+
+// stepDone: whether the step just sent has had its answer or its time. A
+// prompt counts once the TNC has gone quiet (or 5 s on, on a busy monitor),
+// so a slow answer to one line is never read as the answer to the next.
+bool stepDone(const kiss::Step& st, uint32_t now) {
+    const uint32_t gone = plat::since(now, g->stepAt);
+    if (gone >= st.waitMs) return true;
+    return st.prompt && g->prompted && gone >= 300u && (plat::since(now, g->heardAt) >= 300u || gone >= 5000u);
 }
 
 // ---------------------------------------------------------------------------
@@ -535,8 +550,12 @@ void tick(uint32_t now) {
 
     if (!g->ready) {
         // The way into KISS, one step at a time, never waiting on the loop.
-        while (const size_t n = tncRead(buf, sizeof(buf)))   // the TNC's own chatter, not frames
+        while (const size_t n = tncRead(buf, sizeof(buf))) {   // the TNC's own chatter, not frames
+            g->heardAt = now;
             for (size_t k = 0; k < n; ++k) hearTnc(g->ear.push(buf[k]), now);
+        }
+        if (g->hold && plat::since(now, g->stepAt) < g->hold) return;
+        g->hold = 0;
         if (g->step < g->nSteps) {
             const kiss::Step& st = g->steps[g->step];
             if (!g->stepSent) {
@@ -544,13 +563,27 @@ void tick(uint32_t now) {
                 g->stepSent = true;
                 g->prompted = false;
                 g->stepAt = now;
-            } else if (plat::since(now, g->stepAt) >= (st.prompt && g->prompted ? 300u : st.waitMs)) {
+            } else if (stepDone(st, now)) {
                 // A TNC with nothing to say gets the lines anyway: only its
                 // transmit wire may be at fault, and HAM says it is silent.
                 if (st.prompt) g->mute = !g->prompted;
                 ++g->step;
                 g->stepSent = false;
             }
+        } else if (cfg().model == kiss::Model::Kantronics && g->prompted) {
+            // A Kantronics prints no prompt in KISS, so one after the RESET
+            // means it is still at its commands: again, three times at once
+            // and then once a minute. Going on would leave a deaf radio
+            // that says it is in KISS.
+            if (g->fails < 3) {
+                ++g->fails;
+                plat::log("ham: the TNC still shows cmd: after RESET, so it is not in KISS: trying again%s",
+                          g->fails < 3 ? "" : " every minute");
+            }
+            g->step = 0;
+            g->stepSent = false;
+            g->stepAt = now;
+            g->hold = g->fails < 3 ? 1000 : 60000;
         } else {
             uint8_t p[64];
             const size_t n = kiss::paramFrames(cfg().par, 0, p, sizeof(p));
@@ -625,7 +658,7 @@ void cmdHam(Bbs& b, Session& s, const char*, uint32_t) {
         return;
     }
     snprintf(line, sizeof(line), "%s  %s TNC  %s", cfg().call, kiss::modelName(cfg().model),
-             !g->ready ? "starting" : g->mute ? "no answer" : "in KISS");
+             !g->ready ? (g->fails ? "not in KISS" : "starting") : g->mute ? "no answer" : "in KISS");
     t.text(tl, line);
     t.nl(tl);
     snprintf(line, sizeof(line), "Frames in %lu, out %lu",

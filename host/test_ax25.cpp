@@ -178,7 +178,7 @@ void testKiss() {
     check("the baud question is heard", hear("\r\nPRESS (*) TO SET BAUD RATE") == kiss::Said::Baud);
     check("the callsign question", hear("\r\nENTER YOUR CALLSIGN=>") == kiss::Said::Call);
     check("the prompt, split over two reads", hear("\r\ncm") == kiss::Said::Nothing && hear("d:") == kiss::Said::Prompt);
-    check("and noise is nothing", hear("\x8f\x1c PRES CALL cmd ") == kiss::Said::Nothing);
+    check("and noise is nothing", hear("\x8f\x1c PRESS any CALL cmd ") == kiss::Said::Nothing);
     st = kiss::initSteps(kiss::Model::Tnc2, cnt);
     check("TNC-2 preset: KISS ON then RESTART",
           st && memcmp(st[cnt - 2].text, "KISS ON\r", 8) == 0 && memcmp(st[cnt - 1].text, "RESTART\r", 8) == 0);
@@ -920,6 +920,23 @@ void testBusyHangup() {
     check("DISC goes over what is still queued, in about two minutes", disc && took >= 100000 && took < 140000);
     h.tell(ax25::C_UA | kP, false);
     check("and the line is free", h.st() == ax25::State::Disconnected);
+
+    // The same hang-up on a station that has gone altogether: ten tries of
+    // DISC after the two minutes would hold the line for ten in all.
+    Hand v;
+    v.a.now = 1000;
+    v.tell(ax25::C_SABM | kP, true);
+    v.a.e.write(0, bye, 12);
+    v.a.e.disconnect(0, v.a.now);
+    unsigned discs = 0;
+    for (took = 0; took < 900000 && v.st() != ax25::State::Disconnected; took += 100) {
+        v.air.q.clear();
+        v.wait(100);
+        ax25::Frame f;
+        if (v.said(f) && f.kind() == ax25::Kind::U && f.type() == ax25::C_DISC) ++discs;
+    }
+    check("a station that has gone frees the line in about three minutes", took >= 170000 && took < 200000);
+    check("after two DISCs", discs == 2);
 }
 
 // A full window at 1200 baud is as long on the air as T1. On a channel that

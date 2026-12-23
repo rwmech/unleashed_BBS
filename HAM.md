@@ -144,7 +144,9 @@ clears every setting and the mailbox).
 
 It waits up to 40 seconds for `cmd:`. If that never comes it sends the lines
 anyway, logs `ham: no answer from the TNC: check its wiring and the Baud row`,
-and HAM shows `no answer` until a frame arrives. HOST, GPS and MODEM mode are
+and HAM shows `no answer` until a frame arrives. If `cmd:` comes back after the
+RESET, the TNC is not in KISS: the console and HAM say so (`not in KISS`), and
+the board tries again, three times and then once a minute. HOST, GPS and MODEM mode are
 not handled: put such a unit back at `cmd:` by hand first.
 
 **Late packets in KISS: a known fault of the KPC-3 Plus.** Users have reported
@@ -321,6 +323,6 @@ BBS_HOST_TNC=127.0.0.1:8001 host/bbs_host data 6400
 ```
 
 With `--model kantronics --start fresh` (or `cmd`, `converse`, `kiss`,
-`silent`) it plays a KPC-3 Plus found in that state, from its manual.
+`silent`, `deaf`, `monitor`, `spoiled`, `stubborn`) it plays a KPC-3 Plus found in that state, from its manual.
 
 `tools/harness.sh --only=ham` runs the tests that use it.

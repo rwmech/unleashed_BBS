@@ -657,6 +657,11 @@ class FakeTnc:
              "converse"  in converse mode, where a typed line goes on the air
              "kiss"      in KISS from an earlier start (kept over power off)
              "silent"    nothing it says reaches the board
+             "deaf"      fresh, and nothing the board says reaches it
+             "monitor"   as kiss, and out of KISS its monitor prints packets
+                         that hold the words of its own questions
+             "spoiled"   as cmd, and the first INTFACE KISS is not understood
+             "stubborn"  as cmd, and no INTFACE KISS ever is
     """
 
     # The speeds the autobaud message is tried at. The manual gives the set
@@ -672,13 +677,15 @@ class FakeTnc:
         self.paclen = paclen
         self.model = model
         self.verbose = verbose
-        self.kiss_on = model == "kiss" or (model == "kantronics" and start == "kiss")
+        self.kiss_on = model == "kiss" or (model == "kantronics" and start in ("kiss", "monitor"))
         self.start = start
         self.baud = baud          # the speed the board's UART is at
-        self.kpc = {"fresh": "autobaud", "converse": "converse"}.get(start, "cmd")
-        self.intface = {"fresh": "NEWUSER", "kiss": "KISS"}.get(start, "TERMINAL")
+        self.kpc = {"fresh": "autobaud", "deaf": "autobaud", "converse": "converse"}.get(start, "cmd")
+        self.intface = {"fresh": "NEWUSER", "deaf": "NEWUSER", "kiss": "KISS", "monitor": "KISS"}.get(start, "TERMINAL")
         self.xflow = True         # the factory default (p. 42)
-        self.mycall = "" if start == "fresh" else "N0CALL"
+        self.mycall = "" if start in ("fresh", "deaf") else "N0CALL"
+        self.refuse_kiss = {"spoiled": 1, "stubborn": 1000}.get(start, 0)
+        self.heard = 0            # packets the monitor has printed
         self.rate = 0             # which of RATES the autobaud message is at
         self.rate_at = 0.0
         self.stars = 0            # "*" bytes that arrived in autobaud
@@ -789,6 +796,12 @@ class FakeTnc:
     def _kpc_tick(self, now):
         # AUTOBAUD (pp. 41, 151): the question at one speed after another. At
         # a speed that is not the board's it arrives as noise.
+        if self.start == "monitor" and self.kpc == "cmd" and now - self.rate_at >= 0.2:
+            self.rate_at = now
+            self.heard += 1
+            self._say(b"N0AAA>BEACON: %s\r\n" %
+                      (b"send your CALLSIGN" if self.heard % 3 == 0 else b"PRESS (*) TO SET BAUD RATE"))
+            return
         if self.kpc != "autobaud" or now - self.rate_at < 0.4:
             return
         self.rate_at = now
@@ -808,7 +821,7 @@ class FakeTnc:
                 # Only a "*" at the speed being listened at counts.
                 if b == 0x2A:
                     self.stars += 1
-                    if self.RATES[self.rate] == self.baud:
+                    if self.RATES[self.rate] == self.baud and self.start != "deaf":
                         self.kpc = "callsign"
                         self.cmdline = bytearray()
                         self._say(b"\r\nENTER YOUR CALLSIGN=> ")
@@ -844,6 +857,9 @@ class FakeTnc:
             elif words[0] == "XFLOW" and len(words) == 2:
                 self.xflow = words[1] != "OFF"
                 self._say(b"\r\ncmd:")
+            elif line == "INTFACE KISS" and self.refuse_kiss:
+                self.refuse_kiss -= 1
+                self._say(b"\r\nEH?\r\ncmd:")
             elif words[0] == "INTFACE" and len(words) == 2:
                 self.intface = words[1]         # KISS waits for the RESET (p. 174)
                 self._say(b"\r\ncmd:")
@@ -946,7 +962,8 @@ def main():
     ap.add_argument("--board", default="N0CALL")
     ap.add_argument("--call", default="N0CALL-1")
     ap.add_argument("--model", default="kiss", choices=["kiss", "tnc2", "kantronics"])
-    ap.add_argument("--start", default="cmd", choices=["cmd", "fresh", "converse", "kiss", "silent"],
+    ap.add_argument("--start", default="cmd", choices=["cmd", "fresh", "converse", "kiss", "silent",
+                                                          "deaf", "monitor", "spoiled", "stubborn"],
                     help="how a kantronics TNC is found")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
