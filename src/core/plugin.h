@@ -136,6 +136,13 @@ enum PluginFlag : uint8_t {
     // change to its own section does (1.3.0). For a plugin that reads no core
     // setting and whose restart costs people their calls, as the radio's does.
     PF_KEEP  = 32,
+    // Reads none of the core's settings as it starts, so a save of a core
+    // CONFIG page leaves it running (1.3.0). Restarting all of them, files
+    // opened again and all, was most of what a save of any core page cost:
+    // some 240 ms with nobody else served. Narrower than PF_KEEP: a restore,
+    // or a save of CONFIG sd, still restarts it. Unsaid is the safe way
+    // round, and the only one a plugin from another repository may have.
+    PF_OWNCFG = 64,
 };
 
 struct PluginInfo {
@@ -465,6 +472,14 @@ void stopAll(uint32_t mask = kAll);
 // what they last started on (1.1.2). A CONFIG save restarts the page's own
 // plugin and these, so a section edited any other way is not left stale.
 uint32_t changed();
+// holdConfig / releaseConfig: system.cfg kept in memory between the two, for
+// a caller about to ask changed() and then begin() (1.3.0). They nest.
+void holdConfig();
+void releaseConfig();
+// forCore: what a save of a core page starts again: all but PF_OWNCFG and
+// PF_KEEP. waiting: switched on, not running, and nothing known in the way.
+uint32_t forCore();
+uint32_t waiting();
 // kept: the running PF_KEEP plugins whose own section has not changed.
 uint32_t kept();
 

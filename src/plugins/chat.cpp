@@ -3820,7 +3820,7 @@ void setting(const char* key, char* out, size_t n) {
 
 extern const Plugin kChatPlugin = {
     // on unless switched off, and everyone may talk unless system.cfg says otherwise
-    { kName, "Chat room", "1.0", 0, 0, PF_CORE | PF_ON, PlugLevel::All, PlugLevel::All, PlugLevel::Sysop },
+    { kName, "Chat room", "1.0", 0, 0, PF_CORE | PF_ON | PF_OWNCFG, PlugLevel::All, PlugLevel::All, PlugLevel::Sysop },
     start,
     stop,
     tick,

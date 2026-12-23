@@ -614,7 +614,7 @@ const Plugin kInfoPlugin = {
     { kName, "Information pages", "1.0",
       0,                        // heapBytes
       16u * 1024u,              // storageBytes: ten pages at most 1.5 KB each
-      PF_CORE | PF_ON,          // a fresh board has it, with no card
+      PF_CORE | PF_ON | PF_OWNCFG,          // a fresh board has it, with no card
       PlugLevel::All,           // read
       PlugLevel::Sysop,         // write: writing and clearing pages
       PlugLevel::Sysop },       // admin

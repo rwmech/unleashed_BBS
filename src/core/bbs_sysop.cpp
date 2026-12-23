@@ -3864,24 +3864,36 @@ bool Bbs::configReloadAll(char* err, size_t errLen) {
         return true;
     }
     // Only the plugin whose page this was starts again (1.1.2), unless the
-    // page was the core's (a plugin may read the core's settings as it
-    // starts: announce the board's name) or the card's (every PF_SD plugin
-    // depends on the mount). It was every plugin, every save.
+    // page was the core's or the card's (every PF_SD plugin depends on the
+    // mount). It was every plugin, every save. A core page starts again the
+    // plugins that may have read a core setting as they started (announce the
+    // board's name) and leaves the rest running (PF_OWNCFG, 1.3.0): files,
+    // forums, info and chat opened two dozen files between them, and a
+    // caller in the room was put out of it by a change to the time limits.
     // And any other plugin whose section is not what it started on: a file
     // edited by hand before the save, which a restart of every plugin used to
     // pick up as a side effect (the badge test's mail_slots, caught it).
+    // And one that is switched on and waiting, for a card mounted since.
+    // The file is held across the look and the starts: one read, not two.
+    plugins::holdConfig();
     uint32_t mask = plugins::kAll;
-    {
+    if (!g_cfgSection[0]) {
+        const uint32_t moved = plugins::changed();
+        mask = plugins::forCore() | moved | plugins::waiting();
+        const uint8_t sdAt = plugins::indexOf("sd");
+        if (sdAt < 32 && (moved & (1u << sdAt))) mask = plugins::kAll;     // the card may move
+    } else {
         const uint8_t sec = cfgSectionPlugin(g_cfgSection);
         const Plugin* sp = plugins::at(sec);
         if (sec != 0xFF && sec < 32 && sp && !(sp->info.flags & PF_EARLY))
-            mask = (1u << sec) | plugins::changed();
+            mask = (1u << sec) | plugins::changed() | plugins::waiting();
         for (uint8_t i = 0; i < plugins::count() && i < 32 && mask != plugins::kAll; ++i) {
             const Plugin* q = plugins::at(i);
             if ((mask & (1u << i)) && q && (q->info.flags & PF_EARLY)) mask = plugins::kAll;   // the card's
         }
     }
     restartPlugins(mask);
+    plugins::releaseConfig();
     snprintf(err, errLen, "Saved and live");
 
     // "Live" is a claim about the plugin whose page this was, so check it.
@@ -3907,8 +3919,6 @@ bool Bbs::configReloadAll(char* err, size_t errLen) {
 // both come here, so "live" means the same thing after either.
 // ---------------------------------------------------------------------------
 void Bbs::restartPlugins(uint32_t mask) {
-    // A restore that replaced users.txt removed sysop.last with it (ziparc).
-    sysopLastLoad();
     // Everything, but not a plugin that asked to be left alone (PF_KEEP):
     // renaming the board used to hang up every station on the radio.
     if (mask == plugins::kAll) mask &= ~plugins::kept();

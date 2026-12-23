@@ -18955,6 +18955,68 @@ def test_config_one_pass():
     return ok
 
 
+def test_lag_config_save():
+    """A CONFIG save does not hold the board (1.3.0).
+
+    Measured at about 240 ms on a WROOM and 414 on a Freenove: one pass wrote
+    system.cfg, read it back, stopped every plugin and started every one of
+    them again, two dozen opens in all, while nobody else was served. The
+    save of a core page starts again only the plugins that may have read a
+    core setting (PF_OWNCFG says which did not), and the file is read once
+    for all of them. Driven with a board's costs: 3.75 ms an open (90 ms for
+    24, the bench's figure). A caller in the room stays in it."""
+    print("Lag: a CONFIG save")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    import shutil
+    import tempfile
+    port = PORT + 4520
+    card = pathlib.Path(tempfile.mkdtemp(prefix="bbs-lagcard-"))
+    tmp, proc = lag_board(port, card=card, env={"BBS_PASS_LOG_US": "5000"})
+    ok = True
+    s = c = None
+    try:
+        s, on = copy_sysop("LagSaver", port)
+        ok &= check("a sysop is on", on)
+        c = ansi_login("LagRoomer", port=port)
+        c.buf.clear()
+        c.send(b"chat\r")
+        c.wait_for(b"LagRoomer", 5)
+        c.pump(0.6)
+        for page, expect, keys, what, most in (
+                (b"limits", b"Per call", DOWN * 4 + b"\x08" * 4 + b"199" + F1, "a core page", 6),
+                (b"chat", b"Enabled", DOWN * 4 + b"\x08" * 12 + b"Den" + F1, "a plugin's page", 10)):
+            ok &= check(f"{what} opens", cfg_open(s, page, expect))
+            hostio_set(tmp / "data", 3750, 3750, "log")
+            mark = len(copy_text(tmp))
+            s.buf.clear()
+            s.send(keys)
+            v = cfg_verdict(s, [b"Saved and live", b"Nothing changed"], 10)
+            ok &= check(f"{what} saves, and says so ({v})", v == b"Saved and live")
+            s.pump(1.0)
+            got = copy_text(tmp)[mark:]
+            hostio_clear(tmp / "data")
+            slow = slow_passes(got)
+            n = len(re.findall(r"hostio: ", got))
+            ok &= check(f"{what} opened {n} files, {most} at most", 0 < n <= most)
+            ok &= check(f"and read system.cfg {opens_of(got, 'system.cfg', 'r')} times",
+                        0 < opens_of(got, "system.cfg", "r") <= 3)
+            if what == "a core page":
+                c.pump(0.4)
+                ok &= check("the caller in the room was left there",
+                            b"The sysop changed the settings" not in plain(c.buf))
+            ok &= check("no pass over 50 ms (worst %d ms; %s)" % (worst_pass(got), ", ".join(slow[:3]) or "none"),
+                        not slow)
+    finally:
+        for x in (s, c):
+            if x:
+                x.close()
+        stop_copy(proc, tmp)
+        shutil.rmtree(card, ignore_errors=True)
+    return ok
+
+
 def test_space_kept():
     """Free-space figures are kept, marked, and measured again on FORCE.
 
@@ -24500,7 +24562,7 @@ ORDER_NAMES = [
     "test_lag_screens", "test_lag_files", "test_lag_forums", "test_lag_logins",
     "test_lag_login_calls", "test_lag_logoff_calls", "test_lag_last_calls", "test_lag_announce_calls",
     "test_lag_backup_get",
-    "test_mail_in_place", "test_config_one_pass", "test_space_kept", "test_uploads_pending_bbs",
+    "test_mail_in_place", "test_config_one_pass", "test_lag_config_save", "test_space_kept", "test_uploads_pending_bbs",
     "test_camera_one_at_a_time",
     # Destructive, and therefore last whatever else is running. The published
     # default's restore test puts the board back as it found it, and on a
@@ -24944,7 +25006,12 @@ def test_backups_area():
         # rather than counted as an upload waiting for ever.
         (bdir / ".pending").mkdir(parents=True, exist_ok=True)
         (bdir / ".pending" / "stale.zip").write_bytes(b"half a zip")
+        # A core save leaves the file areas running (PF_OWNCFG, 1.3.0), so
+        # their own section has to move for them to start again.
+        cfg = USERDATA / "system.cfg"
+        cfg.write_text(cfg_with(cfg.read_text(), {("plugin:files", "restart_me"): "1"}))
         cfg_reload(s)
+        cfg.write_text(cfg.read_text().replace("restart_me = 1\n", ""))
         ok &= check("half an upload left in Backups' staging is cleared at start",
                     not (bdir / ".pending" / "stale.zip").exists())
 

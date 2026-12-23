@@ -119,8 +119,10 @@ char* trim(char* s) {
 // ---------------------------------------------------------------------------
 char*  g_cfgText = nullptr;          // the file, NUL terminated, while begin() runs
 size_t g_cfgLen  = 0;
+uint8_t g_cfgHolds = 0;              // holds out: the last release frees it (1.3.0)
 
 void cfgHold() {
+    ++g_cfgHolds;
     if (g_cfgText) return;
     char path[96];
     snprintf(path, sizeof(path), "%s/%s", plat::userBase(), BBS_CONFIG_FILE);
@@ -140,6 +142,7 @@ void cfgHold() {
 }
 
 void cfgRelease() {
+    if (g_cfgHolds && --g_cfgHolds) return;
     free(g_cfgText);
     g_cfgText = nullptr;
     g_cfgLen  = 0;
@@ -536,6 +539,28 @@ void begin(Bbs& bbs, uint32_t mask) {
     }
     }
     cfgRelease();
+}
+
+void holdConfig()    { cfgHold(); }
+void releaseConfig() { cfgRelease(); }
+
+// forCore: what a save of a core CONFIG page starts again (1.3.0): every
+// plugin that may have read a core setting as it started.
+uint32_t forCore() {
+    uint32_t mask = 0;
+    for (uint8_t i = 0; i < count() && i < 32; ++i)
+        if (!(kPlugins[i]->info.flags & (PF_OWNCFG | PF_KEEP))) mask |= 1u << i;
+    return mask;
+}
+
+// waiting: switched on, not running, and a start might go better now: a
+// PF_SD plugin whose card has been mounted since is what this is for.
+uint32_t waiting() {
+    uint32_t mask = 0;
+    for (uint8_t i = 0; i < count() && i < 32; ++i)
+        if (enabled(i) && !running(i) && (!(kPlugins[i]->info.flags & PF_SD) || plat::sdBase()[0]))
+            mask |= 1u << i;
+    return mask;
 }
 
 // changed: the plugins whose section of system.cfg is not what they last
