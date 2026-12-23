@@ -977,7 +977,10 @@ void runPost(Op& op) {
     // now, where they were two, and a header that reached the card first
     // would name a record a power cut had lost. A sync that fails writes no
     // header: the record stays unnamed and the post is said not to have saved.
-    if (ok) ok = fsync(fileno(ix)) == 0;
+    //
+    // It may have reached the card all the same, where a rebuild of a torn
+    // header counts it, so this too is "may not have saved" (1.3.0).
+    if (ok && fsync(fileno(ix)) != 0) { ok = false; op.stale = true; }
     if (!ok) { fclose(ix); return; }
     Head nh = h;
     nh.newest = m.num;
@@ -1233,6 +1236,31 @@ bool opQueue(const Op& op) {
 
 void opDeliver(Op& op);    // below, with the walks it finishes
 
+// Forums whose recount failed or would not queue (1.3.0), a bit each, asked
+// for again a minute later. It was asked for once, so a card that refused one
+// write left the count a message high, and every caller told of a message
+// that is not there, until something else was removed.
+uint16_t g_recount   = 0;
+uint32_t g_recountAt = 0;
+void recountLater(uint8_t forum) {
+    if (forum >= kMaxForums) return;
+    g_recount   = static_cast<uint16_t>(g_recount | (1u << forum));
+    g_recountAt = plat::millis();
+}
+void recountAgain() {
+    if (!g_recount || !plat::sdBase()[0] || plat::since(plat::millis(), g_recountAt) < 60000) return;
+    uint8_t f = 0;
+    while (!(g_recount & (1u << f))) ++f;
+    g_recount = static_cast<uint16_t>(g_recount & ~(1u << f));
+    if (f >= g_forums || !g_forum[f].key[0]) return;        // the topics changed since
+    Op rc;
+    rc.kind    = OP_SEED;
+    rc.recount = true;
+    rc.forum   = f;
+    snprintf(rc.key, sizeof(rc.key), "%s", g_forum[f].key);
+    if (!opQueue(rc)) recountLater(f);
+}
+
 // opsTick: the answers that are in, handed out, then the job out again for
 // anything still waiting, or the ring back to the heap when nothing is.
 void opsTick() {
@@ -1253,6 +1281,7 @@ void opsTick() {
         if (!got) break;
         opDeliver(op);
     }
+    recountAgain();
     if (!runner::idle(g_opJob)) return;
     plat::runLock();
     Op* drop = nullptr;
@@ -3183,7 +3212,10 @@ void opDeliver(Op& op) {
     if ((op.kind == OP_POST || op.kind == OP_REMOVE) && op.res == RES_OK)
         g_subjFor = 0xFF;                               // the subject tally is stale for everybody
     if (op.kind == OP_PTR && op.res != RES_OK) plat::log("forums: a read pointer did not save");
-    if (op.kind == OP_SEED && op.res != RES_OK) plat::log("forums: could not write the header for %s", op.key);
+    if (op.kind == OP_SEED && op.res != RES_OK) {
+        plat::log("forums: could not write the header for %s", op.key);
+        if (op.recount) recountLater(op.forum);
+    }
     opFree(op.post);
     op.post = nullptr;
     // The card's header may be wrong (a removal whose header did not save):
@@ -3194,7 +3226,10 @@ void opDeliver(Op& op) {
         rc.recount = true;
         rc.forum   = op.forum;
         snprintf(rc.key, sizeof(rc.key), "%s", op.key);
-        if (!opQueue(rc)) plat::log("forums: %s: the recount was not queued", op.key);
+        if (!opQueue(rc)) {
+            plat::log("forums: %s: the recount was not queued", op.key);
+            recountLater(op.forum);
+        }
     }
 
     if (op.node >= BBS_MAX_NODES + 2 || !g_bbs) return;
