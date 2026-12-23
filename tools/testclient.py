@@ -447,8 +447,16 @@ CHECK_TIMES = bool(os.environ.get("BBS_CHECK_TIMES"))
 _test_t0 = [time.time()]
 
 
+# How many checks have failed so far; run_test compares it across one test.
+_failed_checks = [0]
+_checks_made = [0]
+
+
 def check(name, ok):
+    _checks_made[0] += 1
     print(f"  {'PASS' if ok else 'FAIL'}  {name}")
+    if not ok:
+        _failed_checks[0] += 1
     if CHECK_TIMES:
         print(f"        @ {time.time() - _test_t0[0]:.1f} s")
     return ok
@@ -721,6 +729,21 @@ def to_save(c, stop, tries=12):
 
 def login(c, handle, pw=TEST_PW, as_pet=False, wait_main=True):
     """At the handle prompt: log in, or register when the handle is new.
+
+    A login that does not get there is a FAIL with the handle on it. It used
+    to answer False and say nothing, most callers do not look, and a run then
+    ended in FAILURES with nothing failed. No test logs in through here
+    expecting a refusal; one that wants one types the keys itself.
+    """
+    why = _login(c, handle, pw, as_pet, wait_main)
+    if why:
+        last = " ".join(plain(c.buf)[-160:].decode("latin1", "replace").split())[-70:]
+        check(f"login as {handle}: {why} (the screen ends: {last!r})", False)
+    return not why
+
+
+def _login(c, handle, pw, as_pet, wait_main):
+    """login's keys. "" once in, or what never came.
     The signup keys work for the cursor form and the ASCII line form alike."""
     enc = pet if as_pet else (lambda s: s.encode())
     c.send(enc(handle) + b"\r")
@@ -729,7 +752,7 @@ def login(c, handle, pw=TEST_PW, as_pet=False, wait_main=True):
         email = "".join(ch for ch in handle.lower() if ch.isalnum()) + "@example.com"
         c.send(b"r")
         if not pass_rules(c, enc):          # house rules, then the warning
-            return False
+            return "signing up, the rules never led to the encryption warning"
         c.send(b"n")
         c.wait_for(enc("NEW ACCOUNT"), 6)
         c.send(enc(pw) + b"\r" + enc(pw) + b"\r" + enc(handle) + b"\r" + enc(email) + b"\r")
@@ -745,15 +768,15 @@ def login(c, handle, pw=TEST_PW, as_pet=False, wait_main=True):
             c.send(b"\r")
             c.pump(0.3)
         if not c.wait_for(enc("WELCOME ABOARD"), 10):
-            return False
+            return "the sign-up form was never accepted"
     elif which == 1:
         c.send(enc(pw) + b"\r")
         if not c.wait_for(enc("ACCESS GRANTED"), 6):
-            return False
+            return "the password was not accepted"
     else:
-        return False
+        return "no [R]egister and no Password: after the handle"
     if not wait_main:
-        return True
+        return ""
     # The sysop's own account is asked for the sysop password at login
     # (1.1.0), and on the harness board that is whichever account elevated
     # last. Enter skips, which is what every test that did not come here to
@@ -770,8 +793,8 @@ def login(c, handle, pw=TEST_PW, as_pet=False, wait_main=True):
     if got == 1:
         c.send(b"\r")
         mark = c.buf.rfind(enc("Sysop password: "))
-        return wait_any_after(c, [enc("Main")], mark, 8) == 0
-    return got == 0
+        got = wait_any_after(c, [enc("Main")], mark, 8)
+    return "" if got == 0 else "in, but the Main prompt never came"
 
 
 def ansi_login(handle, pw=TEST_PW, port=None):
@@ -2242,7 +2265,7 @@ def test_sats():
     if not camsat_ready() or not PASSWORD:
         return True
     base = int(os.environ["BBS_LINK_EXTRA_PORTS"].split(",")[0])
-    peer = LinkPeer(pair=True, chan=1, port=base + 50, state="camsat.state", kind="camsat")
+    peer = LinkPeer(pair=True, chan=1, port=base + 2, state="camsat.state", kind="camsat")
     s = sysop_on("SatKeeper")
     ok = True
     c = c40 = a = None
@@ -26834,12 +26857,20 @@ def run_test(name, f):
     print(f"  TEST  {name}", flush=True)
     t0 = time.time()
     _test_t0[0] = t0
+    failed = _failed_checks[0]
     try:
         if name in REALTIME and fast_clock() > 1:
             print(f"  SKIP  {name} times real seconds: {REALTIME[name]} "
                   "(harness.sh --jobs runs it on a real clock)")
             return True
-        return bool(f())
+        ok = bool(f())
+        failed = _failed_checks[0] - failed
+        if not ok and not failed:
+            # A bare "return False" somewhere: say which test, or the run
+            # ends in FAILURES with nothing failed.
+            check(f"{name} gave up without a failed check of its own", False)
+        # And a failed check whose answer the test dropped is still a failure.
+        return ok and not failed
     except TestTimeout:
         print(f"  FAIL  {name} ran out of its {TEST_BUDGET} s budget (--test-timeout)")
         return False
@@ -26854,6 +26885,40 @@ def run_test(name, f):
             print(f"  WAIT  {name} sleep {_waits['sleep']:.1f} pump {_waits['pump']:.1f}", flush=True)
             _waits["sleep"] = _waits["pump"] = 0.0
         print(f"  TIME  {name} {time.time() - t0:.1f}", flush=True)
+
+
+def table_problems():
+    """What is wrong with the tables above, one line each. A test in no table
+    is a test no full run reaches, and nothing used to say so."""
+    import types
+    g = globals()
+    defs = re.findall(r"^def (test_\w+)\(", pathlib.Path(__file__).read_text(encoding="utf-8"), re.M)
+    tests = [n for n, f in g.items() if n.startswith("test_") and isinstance(f, types.FunctionType)]
+    out = [f"{n} is not in ORDER_NAMES, so no full run would ever run it"
+           for n in tests if n not in ORDER_NAMES]
+    out += [f"{n} is defined twice; only the last one runs"
+            for n in tests if defs.count(n) > 1]
+    for table, names in [("ORDER_NAMES", ORDER_NAMES), ("ALONE", ALONE), ("FRESH_TESTS", FRESH_TESTS),
+                         ("REALTIME", REALTIME), ("NEEDS", list(NEEDS) + sum(NEEDS.values(), [])),
+                         ("PROFILE_TESTS", sum(PROFILE_TESTS.values(), []))]:
+        out += [f"{table} names {n}, and there is no such test" for n in names if n not in tests]
+    out += [f"ORDER_NAMES has {n} twice" for n in set(ORDER_NAMES) if ORDER_NAMES.count(n) > 1]
+    out += [f"GROUPS[{k!r}] has {w!r}, which matches no test"
+            for k, words in GROUPS.items() for w in words if not any(w in n for n in tests)]
+    return out
+
+
+def verdict(results):
+    """The run's last line, and its exit status. A run of no tests is not a
+    pass, and one where every test skipped says so rather than ALL PASS."""
+    if not results:
+        print("FAILURES: no test ran")
+        return 1
+    if not all(results):
+        print("FAILURES")
+        return 1
+    print("ALL PASS" if _checks_made[0] else "ALL SKIPPED: no check ran")
+    return 0
 
 
 def run_order():
@@ -26890,18 +26955,19 @@ def run_selected(only):
     # pick_selected (below) is the one rule, shared with --list.
     picked = pick_selected(only)
 
-    if not picked:
-        print("no test matches", only)
-        print("groups:", ", ".join(sorted(GROUPS)))
-        return False
-
     print("running %d test%s: %s\n" % (len(picked), "" if len(picked) == 1 else "s",
                                        ", ".join(n[5:] for n, _ in picked)))
     # Every test runs even after one fails, because a targeted run is cheap
     # and knowing whether the damage is one test or five is worth more than
     # stopping early.
-    results = [run_test(n, f) for n, f in picked]
-    return all(results)
+    return [run_test(n, f) for n, f in picked]
+
+
+def dead_words(only):
+    """The words of an --only list that match no test. A word that selects
+    nothing is a typo or a renamed test, and the rest of the list passing
+    says nothing about it."""
+    return [w for w in (x.strip() for x in only.split(",")) if w and not pick_selected(w)]
 
 
 def pick_selected(only):
@@ -26952,6 +27018,17 @@ def full_run():
 if __name__ == "__main__":
     ONLY = next((a.split("=", 1)[1] for a in FLAGS if a.startswith("--only=")), None)
     EXACT = next((a.split("=", 1)[1] for a in FLAGS if a.startswith("--tests=")), None)
+    wrong = table_problems()
+    if ONLY is not None:
+        dead = dead_words(ONLY) if ONLY.strip(", ") else ["(empty)"]
+        if dead:
+            wrong.append("--only: no test matches " + ", ".join(dead))
+            wrong.append("groups: " + ", ".join(sorted(GROUPS)))
+    if wrong:
+        # Before --plan and --list too, so harness.sh --jobs stops here as well.
+        for w in wrong:
+            print("  FAIL  testclient.py: " + w, file=sys.stderr if "--plan" in FLAGS else sys.stdout)
+        sys.exit(2)
     if "--plan" in FLAGS:
         # The selection and the lane rules as JSON, for tools/parallel.py.
         import json
@@ -26989,20 +27066,15 @@ if __name__ == "__main__":
         picked = pick_exact(EXACT)
         if picked is None:
             sys.exit(2)
-        results = [run_test(n, f) for n, f in picked]
-        print("ALL PASS" if all(results) else "FAILURES")
-        sys.exit(0 if all(results) else 1)
+        sys.exit(verdict([run_test(n, f) for n, f in picked]))
     if ONLY:
-        picked_ok = run_selected(ONLY)
-        print("ALL PASS" if picked_ok else "FAILURES")
-        sys.exit(0 if picked_ok else 1)
+        sys.exit(verdict(run_selected(ONLY)))
     results = [run_test(f.__name__, f) for f in run_order()]
     if "--backup" in FLAGS:
         results.append(run_test("test_backup", test_backup))
     if "--ban" in FLAGS:
         results.append(run_test("test_ban", test_ban))
-    print("ALL PASS" if all(results) else "FAILURES")
-    sys.exit(0 if all(results) else 1)
+    sys.exit(verdict(results))
 
 
 def _unused_old_main():
