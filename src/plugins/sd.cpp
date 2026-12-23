@@ -724,7 +724,13 @@ const Command kCommands[] = {
               // to pull" was said with an upload still being written.
               if (claims::held(claims::Res::Transfer)) {
                   t.color(tl, Color::Grey);
-                  t.text(tl, "A caller is transferring a file. Try again when it ends.");
+                  const uint8_t who = claims::owner(claims::Res::Transfer);
+                  char line[72];
+                  snprintf(line, sizeof(line), t.cols() >= 60
+                               ? "Node %s is transferring a file. Try again when it ends."
+                               : "Node %s is transferring a file.",
+                           who ? bbsu::nodeNum(who).t : "S");
+                  t.text(tl, line);
                   b.prompt(s);
                   return;
               }

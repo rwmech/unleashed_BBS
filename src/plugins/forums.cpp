@@ -1240,15 +1240,26 @@ void opDeliver(Op& op);    // below, with the walks it finishes
 // for again a minute later. It was asked for once, so a card that refused one
 // write left the count a message high, and every caller told of a message
 // that is not there, until something else was removed.
-uint16_t g_recount   = 0;
-uint32_t g_recountAt = 0;
-void recountLater(uint8_t forum) {
-    if (forum >= kMaxForums) return;
-    g_recount   = static_cast<uint16_t>(g_recount | (1u << forum));
-    g_recountAt = plat::millis();
+//
+// The forum is found by its key, as opDeliver does: a CONFIG save may have
+// moved the topics since the write went out. The wait doubles to an hour at
+// most, so a card that takes no writes is not asked, and logged, every minute.
+uint16_t g_recount     = 0;
+uint16_t g_recountWait = 0;                             // seconds, 0 for the first minute
+uint32_t g_recountAt   = 0;
+void recountLater(const char* key) {
+    for (uint8_t i = 0; i < g_forums; ++i) {
+        if (!g_forum[i].key[0] || strcmp(g_forum[i].key, key) != 0) continue;
+        g_recount     = static_cast<uint16_t>(g_recount | (1u << i));
+        g_recountAt   = plat::millis();
+        g_recountWait = static_cast<uint16_t>(!g_recountWait ? 60
+                                              : g_recountWait >= 1800 ? 3600 : g_recountWait * 2);
+        return;
+    }
 }
 void recountAgain() {
-    if (!g_recount || !plat::sdBase()[0] || plat::since(plat::millis(), g_recountAt) < 60000) return;
+    if (!g_recount || !plat::sdBase()[0] ||
+        plat::since(plat::millis(), g_recountAt) < g_recountWait * 1000u) return;
     uint8_t f = 0;
     while (!(g_recount & (1u << f))) ++f;
     g_recount = static_cast<uint16_t>(g_recount & ~(1u << f));
@@ -1258,7 +1269,7 @@ void recountAgain() {
     rc.recount = true;
     rc.forum   = f;
     snprintf(rc.key, sizeof(rc.key), "%s", g_forum[f].key);
-    if (!opQueue(rc)) recountLater(f);
+    if (!opQueue(rc)) recountLater(rc.key);
 }
 
 // opsTick: the answers that are in, handed out, then the job out again for
@@ -1387,10 +1398,20 @@ void jumpFound(Bbs& b, Session& s, uint32_t num);
 bool start(Bbs& bbs) {
     g_bbs   = &bbs;
     g_index = plugins::indexOf("forums");
-    g_forums = 0;
+    // Topics still owed a recount, by key, over the re-read: the save that
+    // got here may have reordered them.
+    const uint16_t owed = g_recount;
+    uint32_t owedKey[kMaxForums];
+    for (uint8_t i = 0; i < kMaxForums; ++i) owedKey[i] = bbsu::foldHash(g_forum[i].key);
+    g_recount = 0;
+    g_forums  = 0;
     for (auto& f : g_forum) f = Forum{};
 
     plugins::forEachKey(g_index, readKey, nullptr);
+    for (uint8_t i = 0; i < g_forums; ++i)
+        for (uint8_t k = 0; g_forum[i].key[0] && k < kMaxForums; ++k)
+            if ((owed & (1u << k)) && owedKey[k] == bbsu::foldHash(g_forum[i].key))
+                g_recount = static_cast<uint16_t>(g_recount | (1u << i));
 
     // Each forum's figures from its header. A forum with no header yet (a
     // new one, or one whose read failed) gets its folder and header from the
@@ -3214,8 +3235,9 @@ void opDeliver(Op& op) {
     if (op.kind == OP_PTR && op.res != RES_OK) plat::log("forums: a read pointer did not save");
     if (op.kind == OP_SEED && op.res != RES_OK) {
         plat::log("forums: could not write the header for %s", op.key);
-        if (op.recount) recountLater(op.forum);
+        if (op.recount) recountLater(op.key);
     }
+    if (op.recount && op.res == RES_OK) g_recountWait = 0;
     opFree(op.post);
     op.post = nullptr;
     // The card's header may be wrong (a removal whose header did not save):
@@ -3228,7 +3250,7 @@ void opDeliver(Op& op) {
         snprintf(rc.key, sizeof(rc.key), "%s", op.key);
         if (!opQueue(rc)) {
             plat::log("forums: %s: the recount was not queued", op.key);
-            recountLater(op.forum);
+            recountLater(op.key);
         }
     }
 

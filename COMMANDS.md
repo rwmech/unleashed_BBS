@@ -379,7 +379,7 @@ leave to use it.
 | `D` | area's upload | Describes a file by number. Describing is part of putting one somewhere, so it follows the upload level. |
 | `P` | area's delete | Lists the uploads waiting for approval in this section, numbered. |
 | `A` | area's delete | Approves one by number, or `A` for all of them. |
-| `R` | area's delete | Rejects one by number, or `A` for all of them. |
+| `R` | area's delete | Rejects one by number, asking by name first (1.3.0), or `A` for all of them. |
 | `E` | area's delete | Erases a file by number. Never `FILES.BBS`, which is the section's catalogue rather than one of its files. |
 | `?` | all | What the keys do, on the screen they apply to. |
 | `Q` `ESC` | all | Back one level. Again to leave. |

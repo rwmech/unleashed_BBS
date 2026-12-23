@@ -285,6 +285,7 @@ enum : uint8_t {
     AskDescText,     // the description itself
     AskUpDesc,       // describe the file that has just been uploaded
     AskArea,         // a section number typed out, # at the menu (1.1.0)
+    AskYesRej,       // "Reject GAME.PRG?" one key (1.3.0)
 };
 
 // The file a yes/no question is about. A number chooses it, the question
@@ -437,8 +438,16 @@ bool notUpload(const char* name) {
     return name[0] == '.' || ieq(name, kPendList) || ieq(name, BBS_FILES_DESC);
 }
 
+// fitText: the wide form of a line when it fits this caller's row, else the
+// narrow one, 39 columns at most (forums.cpp has the same).
+const char* fitText(Session& s, const char* wide, const char* narrow) {
+    return strlen(wide) <= Bbs::instance().rowWidth(s) ? wide : narrow;
+}
+
 // nthPending: the Nth upload waiting in a section, numbered the way the
-// pending list shows them. Same walk as nthFile, different folder.
+// pending list shows them. Same walk as nthFile, different folder. One still
+// arriving has its number too: left out, it moved every number after it when
+// it landed, and R by number threw away the wrong file (1.3.0).
 bool arriving(uint8_t area, const char* name);       // with the transfer, below
 
 bool nthPending(uint8_t area, uint16_t want, char* out, size_t n) {
@@ -450,7 +459,7 @@ bool nthPending(uint8_t area, uint16_t want, char* out, size_t n) {
     bool found = false;
     struct dirent* e;
     while ((e = readdir(d)) != nullptr) {
-        if (notUpload(e->d_name) || arriving(area, e->d_name)) continue;
+        if (notUpload(e->d_name)) continue;
         if (++seen != want) continue;
         snprintf(out, n, "%.48s", e->d_name);
         found = true;
@@ -605,13 +614,13 @@ bool safeName(const char* f) {
 // which made "FILES.BBS." the section's own list; and the last set is what
 // FAT refuses outright, said here rather than as "could not store the file".
 const char* notForCard(const char* f) {
-    if (!safeName(f)) return "that name is not one the board will store";
+    if (!safeName(f)) return "the board will not store that name";
     const char last = f[strlen(f) - 1];
     if (f[0] == '.' || f[0] == ' ' || last == '.' || last == ' ' || strpbrk(f, "\"*:<>?|"))
         return "that name will not go on the card";
     if (ieq(f, kPendList) || (!strncasecmp(f, BBS_FILES_DESC, sizeof(BBS_FILES_DESC) - 1) &&
                               (!f[sizeof(BBS_FILES_DESC) - 1] || f[sizeof(BBS_FILES_DESC) - 1] == '.')))
-        return "that name belongs to the section itself";
+        return "that name is the section's own";
     return nullptr;
 }
 
@@ -1021,7 +1030,7 @@ bool start(Bbs& bbs) {
 // stop: a CONFIG save restarts this plugin and sends whoever was in it back
 // to the prompt, and a transfer goes with them (1.3.0). It was left running,
 // and its blocks went out as line noise over that caller's prompt.
-void xferDropped(Session& s);
+void xferDropped(Session& s, bool whole);
 void xferStop();
 void stop() { xferStop(); }
 
@@ -1039,7 +1048,7 @@ void askFor(Session& s, uint8_t what, bool keep = false);
 void askYes(Session& s, uint8_t what, const char* name);
 void listPending(Bbs& b, Session& s, uint8_t area);
 void filesHelp(Bbs& b, Session& s, uint8_t area);
-enum Move : uint8_t { MV_OK, MV_GONE, MV_TAKEN };
+enum Move : uint8_t { MV_OK, MV_GONE, MV_TAKEN, MV_COMING };
 Move moveIn(Session& s, uint8_t area, const char* name);
 bool doRejectQuiet(Bbs& b, Session& s, uint8_t area, const char* name);
 void backToArea(Bbs& b, Session& s);
@@ -1059,8 +1068,9 @@ void listDone(Session& s, bool aborted) {
     if (aborted) filesPrompt(s);
 }
 
+bool xferWhole();
 void onLogoff(Session& s) {
-    xferDropped(s);
+    xferDropped(s, xferWhole());
     g_at[slotOf(s)]    = 0xFF;
     g_where[slotOf(s)]   = Where::Out;
     g_sel[slotOf(s)]     = 0;
@@ -1561,11 +1571,14 @@ bool rows(Session& s) {
         const PageEnt* pe = pageRow(s.call, at, want, ended, missing, seen);
         if (!pe && !ended) { b.listHold(s); return true; }
         ++s.listIdx;
-        if (pe && i == 253) {
-            b.rowText(s, Color::Grey, "More files than one list can show.");
+        // The last row there is room for ends the list and prompts. 253
+        // files exactly is all of them, so only a 254th says there are more.
+        if (i == 254 && !missing && (pe || want == seen)) {
+            if (pe) b.rowText(s, Color::Grey, "More files than one list can show.");
+            else    b.rowRule(s);
+            filesPrompt(s);
             return true;
         }
-        if (pe && i == 254) { filesPrompt(s); return true; }
         if (missing) {
             // The folder is made at start, so reaching this means it went
             // away afterwards: the card was pulled, or somebody deleted it
@@ -1743,7 +1756,7 @@ void onKey(Session& s, int k, uint32_t now) {
     // otherwise. Same editor the shell uses, so backspace and the abort
     // keys do what a caller already expects.
     // A yes/no dialog is open: one key answers it and nothing else does.
-    if (g_ask[slot] == AskYesDown || g_ask[slot] == AskYesDel) {
+    if (g_ask[slot] == AskYesDown || g_ask[slot] == AskYesDel || g_ask[slot] == AskYesRej) {
         uint8_t what = g_ask[slot];
         g_ask[slot] = AskNone;
         bool xmo = (what == AskYesDown && (k == 'x' || k == 'X'));
@@ -1758,6 +1771,8 @@ void onKey(Session& s, int k, uint32_t now) {
             char name[kDescMax + 1];
             snprintf(name, sizeof(name), "%s", g_pend[slot]);
             startSend(b, s, name, xmo, now);
+        } else if (what == AskYesRej) {
+            doReject(b, s, g_pend[slot]);
         } else {
             doErase(b, s, g_pend[slot]);
         }
@@ -1840,7 +1855,8 @@ void onKey(Session& s, int k, uint32_t now) {
                     s.term.text(s.tl, msg);
                 } else {
                     s.term.color(s.tl, Color::LightRed);
-                    s.term.text(s.tl, "Could not make it live. It is still waiting.");
+                    s.term.text(s.tl, fitText(s, "Could not make it live. It is still waiting.",
+                                              "Not made live. It is still waiting."));
                 }
             } else {
                 // The description lives beside the file while it waits, in
@@ -1939,8 +1955,17 @@ void onKey(Session& s, int k, uint32_t now) {
                 backToArea(b, s);
                 return;
             }
+            if (arriving(at, name)) {
+                s.term.color(s.tl, Color::Yellow);
+                s.term.text(s.tl, "That one is still arriving.");
+                backToArea(b, s);
+                return;
+            }
+            // Approving says the name it took. Rejecting cannot be undone, so
+            // it asks by name first, as erasing does (1.3.0): an upload that
+            // landed since P was pressed may have moved the numbers.
             if (what == AskApprove) doApprove(b, s, name);
-            else                    doReject(b, s, name);
+            else                    askYes(s, AskYesRej, name);
             return;
         }
         default:         backToArea(b, s); break;
@@ -2124,7 +2149,9 @@ struct Xfer {
     bool     made   = false;       // receiving: this transfer created .pending/<name>
     bool     lost   = false;       // sending: the card stopped giving the file (1.3.0)
     uint32_t written = 0;          // receiving: bytes accepted, for the cap
+    uint32_t movedAt = 0;          // when a byte last went either way (1.3.0)
     char     name[kDescMax + 1] = {};
+    uint16_t lastFree = 0xFFFF;    // the caller's output room then
 };
 
 Xfer            g_x;
@@ -2167,7 +2194,8 @@ bool pendPath(uint8_t i, char* out, size_t n) {
 
 // arriving: this name in an area's staging folder is the upload coming in at
 // this moment, not one waiting for staff (1.3.0). A for all, typed while a
-// caller was sending, moved a file still being written.
+// caller was sending, moved a file still being written. P numbers it and says
+// so; A and R leave it alone.
 bool arriving(uint8_t area, const char* name) {
     return g_x.s && !g_x.sending && g_x.made && g_x.area == area && ieq(name, g_x.name);
 }
@@ -2283,6 +2311,8 @@ bool xferOpen(void* ctx, const char* name, uint32_t size) {
     // corrects one. Everywhere else a name already taken is refused.
     if (x->area != kAreaSkins && stat(full, &st) == 0) {
         snprintf(g_why, sizeof(g_why), "%.40s is already in this section", name);
+        if (strlen(g_why) > Bbs::instance().rowWidth(*x->s))
+            snprintf(g_why, sizeof(g_why), "Already here: %.25s", name);
         return false;
     }
 
@@ -2294,6 +2324,8 @@ bool xferOpen(void* ctx, const char* name, uint32_t size) {
         // that failed still left its name in the staging folder.
         snprintf(g_why, sizeof(g_why),
                  "%.36s is already waiting for approval.", name);
+        if (strlen(g_why) > Bbs::instance().rowWidth(*x->s))
+            snprintf(g_why, sizeof(g_why), "Already waiting: %.22s", name);
         return false;
     }
 
@@ -2339,6 +2371,38 @@ void dropPartial(const Xfer& x) {
     if (!pendPath(x.area, pd, sizeof(pd))) return;
     snprintf(full, sizeof(full), "%s/%.48s", pd, x.name);
     remove(full);
+}
+
+// landUpload: a whole upload, closed and in staging, goes where it belongs.
+// Backups and Skins: into the area at once (1.1.0), or false when it would not
+// move. Anywhere else it is recorded next to the file it describes, so a
+// sysop with the card in a laptop can see who sent what without the board
+// running. Appended rather than rewritten: an append cannot lose the lines
+// already there if the power goes. One path for a transfer that finished and
+// for a caller who hung up once the file was across (1.3.0).
+bool landUpload(Session& s) {
+    if (direct(g_x.area)) {
+        if (!placeBackup(g_x.area, g_x.name)) return false;
+        plat::log("files: %s put %s in %s", s.user, g_x.name,
+                  g_x.area == kAreaSkins ? "Skins" : "Backups");
+#ifdef BBS_HAS_LCD
+        if (g_x.area == kAreaSkins) skin::uploaded(g_x.name);
+#endif
+        return true;
+    }
+    char pd[160], lf[192];
+    if (pendPath(g_x.area, pd, sizeof(pd))) {
+        snprintf(lf, sizeof(lf), "%s/%s", pd, kPendList);
+        FILE* f = disk::open(lf, "a");
+        if (f) {
+            fprintf(f, "%s\t%s\t%lu\t%lu\n", g_x.name, s.user,
+                    static_cast<unsigned long>(time(nullptr)),
+                    static_cast<unsigned long>(g_x.written));
+            fclose(f);
+        }
+    }
+    ++g_pending;
+    return true;
 }
 
 // xferPump: move whatever the engine has ready into the caller's timeline.
@@ -2399,7 +2463,7 @@ void xferEnd(Bbs& b, Session& s) {
     } else {
         snprintf(buf, sizeof(buf), "%s failed: %s",
                  g_x.sending ? "Download" : "Upload",
-                 g_x.lost ? "the card stopped reading it"
+                 g_x.lost ? (b.rowWidth(s) >= 44 ? "the card stopped reading it" : "the card stopped")
                           : g_eng.done() ? "nothing was stored" : g_eng.errorText());
         s.term.color(s.tl, Color::LightRed);
         if (g_why[0]) {
@@ -2420,7 +2484,7 @@ void xferEnd(Bbs& b, Session& s) {
     // Backups and Skins: in the area at once (1.1.0). The half file gone.
     bool direct = !g_x.sending && ::direct(g_x.area);
     if (direct && whole) {
-        if (placeBackup(g_x.area, g_x.name)) {
+        if (landUpload(s)) {
             const bool sk = g_x.area == kAreaSkins;
             s.term.color(s.tl, Color::LightGreen);
             snprintf(buf, sizeof(buf), "In %s: %.27s", sk ? "Skins" : "Backups", g_x.name);
@@ -2428,10 +2492,6 @@ void xferEnd(Bbs& b, Session& s) {
             s.term.nl(s.tl);
             s.term.color(s.tl, Color::Grey);
             s.term.text(s.tl, sk ? "CONFIG panel offers it once its .txt and .jpg are both in." : "RESTORE SD lists it.");
-            plat::log("files: %s put %s in %s", s.user, g_x.name, sk ? "Skins" : "Backups");
-#ifdef BBS_HAS_LCD
-            if (sk) skin::uploaded(g_x.name);
-#endif
         } else {
             // Still whole in staging, where P lists it and A puts it in.
             s.term.color(s.tl, Color::LightRed);
@@ -2442,26 +2502,8 @@ void xferEnd(Bbs& b, Session& s) {
         dropPartial(g_x);
     }
 
-    // A finished upload is recorded next to the file it describes, so a
-    // sysop with the card in a laptop can see who sent what without the
-    // board running. Appended rather than rewritten: an append cannot lose
-    // the lines already there if the power goes.
-    if (!direct && !g_x.sending && whole && g_x.area != 0xFF) {
-        char pd[160], lf[192];
-        if (pendPath(g_x.area, pd, sizeof(pd))) {
-            snprintf(lf, sizeof(lf), "%s/%s", pd, kPendList);
-            FILE* f = disk::open(lf, "a");
-            if (f) {
-                fprintf(f, "%s\t%s\t%lu\t%lu\n", g_x.name, s.user,
-                        static_cast<unsigned long>(time(nullptr)),
-                        static_cast<unsigned long>(g_x.written));
-                fclose(f);
-            }
-        }
-        ++g_pending;
-    }
-
     bool    upOk   = !direct && !g_x.sending && whole && g_x.area != 0xFF;
+    if (upOk) landUpload(s);
     uint8_t upArea = g_x.area;
     char    upName[kDescMax + 1];
     snprintf(upName, sizeof(upName), "%s", g_x.name);
@@ -2503,6 +2545,7 @@ void xferEnd(Bbs& b, Session& s) {
 // reasoning from screenshots got the wrong answer and each one cost a flash.
 // A terminal window shows what the far end thinks happened; this shows what
 // the board actually received and what the engine made of it.
+constexpr uint32_t kStuckMs = 600000;
 void xferDrive(Session& s, const uint8_t* in, size_t n, uint32_t now) {
 #ifdef BBS_XFER_DIAG
     static uint32_t fed = 0;
@@ -2532,8 +2575,26 @@ void xferDrive(Session& s, const uint8_t* in, size_t n, uint32_t now) {
 #else
     (void)before;
 #endif
-    if (!g_eng.running() && !g_eng.pending())
+    if (!g_eng.running() && !g_eng.pending()) {
         xferEnd(Bbs::instance(), s);
+        return;
+    }
+    // A line that takes nothing leaves the engine waiting to send, with no
+    // clock of its own running, and one transfer is all the board has: nobody
+    // else could move a file and the card could not be unmounted (1.3.0). Ten
+    // minutes with not a byte either way ends it, which no paused terminal
+    // sits through by accident.
+    const uint16_t room = static_cast<uint16_t>(s.tl.freeBytes());
+    if (n || room != g_x.lastFree) {
+        g_x.lastFree = room;
+        g_x.movedAt  = now;
+    } else if (plat::since(now, g_x.movedAt) >= kStuckMs) {
+        plat::log("files: %s: nothing moved for ten minutes, given up", g_x.name);
+        snprintf(g_why, sizeof(g_why), "nothing moved for ten minutes");
+        if (g_eng.running()) g_eng.cancel();
+        xferPump(s, now);
+        xferEnd(Bbs::instance(), s);
+    }
 }
 
 void onBytes(Session& s, const uint8_t* in, size_t n, uint32_t now) {
@@ -2573,24 +2634,47 @@ void onLogin(Session& s) {
     s.term.reset(s.tl);
 }
 
-void xferDropped(Session& s) {
+// xferWhole: the upload under way is across, with only the goodbye left.
+bool xferWhole() { return !g_x.sending && g_x.made && g_eng.fileWhole(); }
+
+// whole: from xferWhole. A file the board has ACKed the end of is an upload
+// like any other, whatever became of the caller: the far end said it was
+// sent. It was deleted with the half ones (1.3.0).
+void xferDropped(Session& s, bool whole) {
     if (g_x.s != &s) return;
-    if (g_x.fp) { fclose(g_x.fp); g_x.fp = nullptr; }
-    dropPartial(g_x);
+    if (g_x.fp) {
+        if (ferror(g_x.fp)) whole = false;
+        if (fclose(g_x.fp) != 0) whole = false;
+        g_x.fp = nullptr;
+    }
+    const uint8_t area = g_x.area;
+    char name[kDescMax + 1];
+    snprintf(name, sizeof(name), "%.48s", g_x.name);
+    if (whole) landUpload(s);
+    else       dropPartial(g_x);
     g_eng.reset();
     if (g_x.s) claims::release(claims::Res::Transfer, g_x.s->id);
     g_x = Xfer();
     g_why[0] = 0;
-    plat::log("files: transfer dropped, node %u left", static_cast<unsigned>(s.id));
+    plat::log("files: transfer dropped, node %u left%s", static_cast<unsigned>(s.id),
+              whole ? ", the file kept" : "");
+    // Somebody who approves uploads does not queue behind themselves.
+    if (whole && !direct(area) && mayDel(s, area)) moveIn(s, area, name);
 }
 
 // xferStop: the plugin is stopping with a transfer running (stop, above).
 void xferStop() {
     if (!g_x.s) return;
     Session& s = *g_x.s;
+    // Before the cancel, which makes a finished XMODEM a failed one. The far
+    // end is told while the line is still binary: left alone it went on
+    // sending its file at the main prompt.
+    const bool whole = xferWhole();
+    if (g_eng.running()) g_eng.cancel();
+    xferPump(s, plat::millis());
     Bbs::instance().setRawInput(s, false);
     s.tn.setBinary(s.tl, false);
-    xferDropped(s);
+    xferDropped(s, whole);
 }
 
 // startSend: the download. Everything that can be refused is refused before
@@ -2817,8 +2901,8 @@ void startRecv(Bbs& b, Session& s, const char* arg, uint32_t now) {
     snprintf(buf, sizeof(buf), "%s/%.48s", pd, name);
     if (stat(buf, &st) == 0) {
         s.term.color(s.tl, Color::LightRed);
-        s.term.text(s.tl,
-            "One by that name is already waiting for approval.");
+        s.term.text(s.tl, fitText(s, "One by that name is already waiting for approval.",
+                                  "That name is already waiting."));
         backToArea(b, s);
         return;
     }
@@ -2905,7 +2989,7 @@ void askYes(Session& s, uint8_t what, const char* name) {
     if (what == AskYesDown)
         snprintf(q, sizeof(q), "Download %.48s?  [Y]es  [X]modem  [N]o ", name);
     else
-        snprintf(q, sizeof(q), "Erase %.48s? [y/N] ", name);
+        snprintf(q, sizeof(q), "%s %.48s? [y/N] ", what == AskYesRej ? "Reject" : "Erase", name);
     s.term.nl(s.tl);
     s.term.color(s.tl, what == AskYesDown ? Color::Cyan : Color::LightRed);
     s.term.text(s.tl, q);
@@ -2930,8 +3014,10 @@ void backToArea(Bbs& b, Session& s) {
 // the message is the whole feedback.
 //
 // moveIn never moves over a file that is there: FAT would not, and the reason
-// is worth telling staff apart from the upload having gone (1.3.0).
+// is worth telling staff apart from the upload having gone (1.3.0). Nor does
+// either of these touch one that is still arriving.
 Move moveIn(Session& s, uint8_t area, const char* name) {
+    if (arriving(area, name)) return MV_COMING;
     char dir[128], pd[160], from[224], to[224];
     if (!areaPath(area, dir, sizeof(dir))) return MV_GONE;
     if (!pendPath(area, pd, sizeof(pd))) return MV_GONE;
@@ -2951,7 +3037,7 @@ Move moveIn(Session& s, uint8_t area, const char* name) {
 bool doRejectQuiet(Bbs& b, Session& s, uint8_t area, const char* name) {
     (void)b;
     char pd[160], full[224];
-    if (!pendPath(area, pd, sizeof(pd))) return false;
+    if (arriving(area, name) || !pendPath(area, pd, sizeof(pd))) return false;
     snprintf(full, sizeof(full), "%s/%.48s", pd, name);
     if (remove(full) != 0) return false;
     if (g_pending) --g_pending;
@@ -2974,7 +3060,13 @@ void listPending(Bbs& b, Session& s, uint8_t area) {
         if (d) {
             struct dirent* e;
             while ((e = readdir(d)) != nullptr) {
-                if (notUpload(e->d_name) || arriving(area, e->d_name)) continue;
+                if (notUpload(e->d_name)) continue;
+                if (arriving(area, e->d_name)) {
+                    snprintf(buf, sizeof(buf), "%2u %-24.24s arriving",
+                             static_cast<unsigned>(++n), e->d_name);
+                    b.rowText(s, Color::Grey, buf);
+                    continue;
+                }
                 unsigned long kb = 0;
                 snprintf(full, sizeof(full), "%s/%.48s", pd, e->d_name);
                 if (stat(full, &st) == 0)
@@ -3050,7 +3142,8 @@ void doApprove(Bbs& b, Session& s, const char* name) {
           const Move mv = pickedName(at, name) ? moveIn(s, at, name) : MV_GONE;
           if (mv != MV_OK) {
               s.term.color(s.tl, Color::LightRed);
-              s.term.text(s.tl, mv == MV_TAKEN ? "There is a file by that name here already."
+              s.term.text(s.tl, mv == MV_TAKEN ? fitText(s, "There is a file by that name here already.",
+                                                         "That name is in this section already.")
                                                : "No upload by that name is waiting here.");
               backToArea(b, s);
               return;
@@ -3066,6 +3159,12 @@ void doApprove(Bbs& b, Session& s, const char* name) {
           if (desc[0]) descsFollow(pd, dir, m);
           s.term.color(s.tl, Color::LightGreen);
           snprintf(buf, sizeof(buf), desc[0] ? "%.48s is live." : "%.48s is live. D describes it.", name);
+          if (strlen(buf) > b.rowWidth(s)) {
+              snprintf(buf, sizeof(buf), "%.30s is live.", name);
+              s.term.text(s.tl, buf);
+              if (!desc[0]) s.term.nl(s.tl);
+              snprintf(buf, sizeof(buf), "%s", desc[0] ? "" : "D describes it.");
+          }
           s.term.text(s.tl, buf);
           backToArea(b, s);
 }
@@ -3097,6 +3196,7 @@ void doReject(Bbs& b, Session& s, const char* name) {
           descsFollow(pd, nullptr, m);
           s.term.color(s.tl, Color::Yellow);
           snprintf(buf, sizeof(buf), "%.48s thrown away.", name);
+          if (strlen(buf) > b.rowWidth(s)) snprintf(buf, sizeof(buf), "%.26s thrown away.", name);
           s.term.text(s.tl, buf);
           backToArea(b, s);
 }
@@ -3226,7 +3326,7 @@ void hookRestore(Session& s) {
     Bbs& b = Bbs::instance();
     uint8_t slot = slotOf(s);
     uint8_t a = g_ask[slot];
-    if (a == AskYesDown || a == AskYesDel) {
+    if (a == AskYesDown || a == AskYesDel || a == AskYesRej) {
         char name[kDescMax + 1];
         snprintf(name, sizeof(name), "%s", g_pend[slot]);
         askYes(s, a, name);
