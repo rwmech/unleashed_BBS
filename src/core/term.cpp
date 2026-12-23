@@ -201,7 +201,7 @@ const char* Term::nameOf(TermType t, Charset cs) {
     switch (t) {
         case TermType::Pet40: return "PETSCII-40";
         case TermType::Pet80: return "PETSCII-80";
-        case TermType::Ansi:  return cs == Charset::Utf8 ? "ANSI-UTF8" : "ANSI-CP437";
+        case TermType::Ansi:  return cs == Charset::Utf8 ? "ANSI-UTF8" : cs == Charset::Ascii ? "ANSI-ASCII" : "ANSI-CP437";
         case TermType::Ascii: return "ASCII";
         default:              return "UNKNOWN";
     }
@@ -214,7 +214,7 @@ const char* Term::shortOf(TermType t, Charset cs) {
     switch (t) {
         case TermType::Pet40: return "PET40";
         case TermType::Pet80: return "PET80";
-        case TermType::Ansi:  return cs == Charset::Utf8 ? "UTF8" : "CP437";
+        case TermType::Ansi:  return cs == Charset::Utf8 ? "UTF8" : cs == Charset::Ascii ? "ANSI7" : "CP437";
         case TermType::Ascii: return "ASCII";
         default:              return "?";
     }
@@ -711,7 +711,19 @@ void Term::cp437(ByteSink& o, uint8_t b) {
         if (b == 0xFF && (fl_ & FL_IAC)) o.putc(0xFF);   // telnet IAC escape
         return;
     }
-    o.putc('?');
+    // An ANSI terminal on a line with seven data bits (1.3.0): the nearest
+    // ASCII, as glyph() has it for a plain one.
+    char a = '?';
+    if      (b == 0xB3 || b == 0xBA)                a = '|';
+    else if (b == 0xC4)                             a = '-';
+    else if (b == 0xCD)                             a = '=';
+    else if (b >= 0xB0 && b <= 0xB2)                a = ':';
+    else if (b >= 0xDB && b <= 0xDF)                a = '#';
+    else if (b >= 0xB4 && b <= 0xDA)                a = '+';
+    else if (b == 0xE6)                             a = 'u';
+    else if (b == 0xF9 || b == 0xFA || b == 0xFE)   a = '*';
+    else if (b == 0xFF)                             a = ' ';
+    o.putc(static_cast<uint8_t>(a));
 }
 
 // ===========================================================================

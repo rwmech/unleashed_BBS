@@ -520,6 +520,10 @@ struct HostSer {
     int     fd   = -1;
     uint8_t loop[512];
     size_t  loopLen = 0;
+    uint8_t mask    = 0xFF;      // seven data bits drop the eighth, as the wire does
+    uint32_t baud   = 0;
+    uint32_t paceAt = 0;         // BBS_HOST_SERIAL_PACE: when the FIFO last let bytes go
+    uint32_t fifo   = 0;         // and what it still holds, in bytes x 10,000
 };
 HostSer g_ser[kSerialPorts];
 
@@ -536,7 +540,7 @@ bool serialUsable(uint8_t port) { return port >= 1 && port < kSerialPorts; }
 
 bool serialOpen(uint8_t port, int rxPin, int txPin, uint32_t baud, uint8_t bits, char parity,
                 uint8_t stop, int rtsPin, int ctsPin) {
-    (void)rxPin; (void)txPin; (void)baud; (void)bits; (void)parity; (void)stop;
+    (void)rxPin; (void)txPin; (void)parity; (void)stop;
     (void)rtsPin; (void)ctsPin;
     if (!serialUsable(port) || g_ser[port].open) return false;
     HostSer& h = g_ser[port];
@@ -553,6 +557,10 @@ bool serialOpen(uint8_t port, int rxPin, int txPin, uint32_t baud, uint8_t bits,
     }
     h.loopLen = 0;
     h.open    = true;
+    h.mask    = bits < 8 ? static_cast<uint8_t>((1u << bits) - 1u) : 0xFF;
+    h.baud    = baud;
+    h.paceAt  = millis();
+    h.fifo    = 0;
     return true;
 }
 
@@ -567,8 +575,11 @@ void serialClose(uint8_t port) {
 bool serialIsOpen(uint8_t port) { return port < kSerialPorts && g_ser[port].open; }
 
 bool serialSetLine(uint8_t port, uint32_t baud, uint8_t bits, char parity, uint8_t stop) {
-    (void)baud; (void)bits; (void)parity; (void)stop;
-    return serialIsOpen(port);
+    (void)parity; (void)stop;
+    if (!serialIsOpen(port)) return false;
+    g_ser[port].mask = bits < 8 ? static_cast<uint8_t>((1u << bits) - 1u) : 0xFF;
+    g_ser[port].baud = baud;
+    return true;
 }
 
 size_t serialRead(uint8_t port, uint8_t* buf, size_t cap) {
@@ -576,6 +587,7 @@ size_t serialRead(uint8_t port, uint8_t* buf, size_t cap) {
     HostSer& h = g_ser[port];
     if (h.fd >= 0) {
         ssize_t n = read(h.fd, buf, cap);
+        for (ssize_t i = 0; i < n; ++i) buf[i] &= h.mask;
         return n > 0 ? static_cast<size_t>(n) : 0;
     }
     size_t n = h.loopLen < cap ? h.loopLen : cap;
@@ -591,8 +603,23 @@ size_t serialWrite(uint8_t port, const uint8_t* data, size_t n) {
     // At most a UART FIFO's worth a call, as on the board, so the host meets
     // the same short writes the caller line has to survive there.
     if (n > 128) n = 128;
+    // BBS_HOST_SERIAL_PACE: the FIFO empties at the line's speed, so a slow
+    // line is slow here too. Ten bits a byte.
+    static const bool pace = getenv("BBS_HOST_SERIAL_PACE") != nullptr;
+    if (pace && h.baud) {
+        const uint32_t t = millis();
+        const uint64_t out = static_cast<uint64_t>(t - h.paceAt) * h.baud;     // bytes x 10,000
+        h.paceAt = t;
+        h.fifo   = out >= h.fifo ? 0 : h.fifo - static_cast<uint32_t>(out);
+        const size_t held = (h.fifo + 9999u) / 10000u;
+        if (held >= 128) return 0;
+        if (n > 128 - held) n = 128 - held;
+        h.fifo += static_cast<uint32_t>(n) * 10000u;
+    }
     if (h.fd >= 0) {
-        ssize_t w = write(h.fd, data, n);
+        uint8_t wire[128];
+        for (size_t i = 0; i < n; ++i) wire[i] = data[i] & h.mask;
+        ssize_t w = write(h.fd, wire, n);
         return w > 0 ? static_cast<size_t>(w) : 0;
     }
     size_t room = sizeof(h.loop) - h.loopLen;                // loopback: it comes back

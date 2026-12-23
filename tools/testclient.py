@@ -24938,6 +24938,410 @@ def test_serial_line_local():
     return ok
 
 
+def serial_test(what, extra, body, env_extra=None, pins=None):
+    """A serial caller line test's board: body(tmp, t, port, pin) on a copy
+    whose line is set by extra, t a PtyCaller nobody has typed at yet. pins:
+    the GPIO files to start with, {13: "1"}; pin(13, "0") sets one later."""
+    print("Serial caller line: " + what)
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    import shutil
+    import tempfile
+    port = PORT + 4480
+    gpio = pathlib.Path(tempfile.mkdtemp(prefix="bbs-gpio-"))
+
+    def pin(n, v):
+        (gpio / str(n)).write_text(v)
+
+    for n, v in (pins or {}).items():
+        pin(n, v)
+    edits = {("plugin:serial", k): v for k, v in extra.items()}
+    proc, tmp, master, slave = serial_line_board(
+        port, edits, dict({"BBS_HOST_GPIO_DIR": str(gpio)}, **(env_extra or {})))
+    try:
+        log = copy_log(tmp, "caller line on node", 30)    # a busy machine takes its time
+        if not check("the copy starts the caller line", "caller line on node" in log):
+            print(log[-1500:])
+            return False
+        return body(tmp, PtyCaller(master), port, pin)
+    finally:
+        serial_line_stop(proc, tmp, master, slave)
+        shutil.rmtree(gpio, ignore_errors=True)
+
+
+def test_serial_line_xoff_late():
+    """An XOFF behind a full input ring still pauses the output (1.3.0).
+
+    The ring is only emptied while the caller has output room, and with it
+    full and nothing paused the line was not read at all: an XOFF behind a
+    paste was found seconds later. At 1200 baud a menu keeps the output busy
+    for several seconds while the paste and the XOFF go in. A catch: before,
+    the menu carried on to its end. The board also tells the terminal to
+    hold its keys now, so a paste is not lost to the ring."""
+    def body(tmp, t, port, pin):
+        ok = check("the line answers", serial_call(t, 60))
+        ok &= check("and logs in", login(t, "SerialLate"))
+        t.pump(board_secs(5))
+        t.buf.clear()
+        t.send(b"?\r")
+        t.wait_for(b"WHO", board_secs(6))
+        t.buf.clear()
+        t.send(b"x" * 1500 + b"\x13")
+        t.pump(board_secs(1.5))
+        ok &= check("the terminal was told to hold its keys", b"\x13" in t.buf)
+        t.buf.clear()
+        t.pump(board_secs(2))
+        ok &= check("the XOFF behind the paste holds the menu", len(t.buf) == 0)
+        t.send(b"\x11")
+        ok &= check("XON lets the rest out", t.wait_for(b"Main", board_secs(15) + 3))
+        t.pump(board_secs(10))
+        ok &= check("and the terminal may send again", b"\x11" in t.buf)
+        return ok
+    return serial_test("an XOFF behind a paste", {"line_flow": "xonxoff", "line_idle": "10", "baud": "1200"},
+                       body, {"BBS_HOST_SERIAL_PACE": "1"})
+
+
+def test_serial_line_pause_idle():
+    """A paused screen and the idle limit (1.3.0). Pausing is a key press, so
+    the limit runs from the pause rather than from the key before it, and a
+    terminal left paused is hung up all the same, in the chat room too, where
+    no idle clock runs. A catch for the first: before, a caller who paused
+    40 s into a one minute limit was cut off 20 s later. The room is
+    test_serial_line_pause_room's catch."""
+    def body(tmp, t, port, pin):
+        ok = check("the line answers", serial_call(t))
+        ok &= check("and logs in", login(t, "SerialPause"))
+        t.pump(board_secs(40))
+        t.send(b"\x13")
+        t.pump(board_secs(35))
+        ok &= check("paused at 40 s, still on at 75 s",
+                    "No key for a while" not in copy_log(tmp, "No key for a while", 0.2))
+        t.send(b"\x11")
+        t.pump(board_secs(35))
+        t.buf.clear()
+        t.send(b"chat\r")
+        ok &= check("and 35 s after letting it go on", t.wait_for(b"SerialPause", 6))
+        t.pump(board_secs(2))
+        t.send(b"\x13")
+        log = copy_log(tmp, "No key for a while", board_secs(60) + 8)
+        ok &= check("left paused in the room, the line hangs up", "No key for a while" in log)
+        log = copy_log(tmp, "caller line hung up", board_secs(25) + 5)
+        ok &= check("and frees its node", re.search(rf"node {MAX_NODES} HANGUP", log) is not None)
+        return ok
+    return serial_test("a paused screen and the idle limit", {"line_flow": "xonxoff"}, body)
+
+
+def test_serial_line_pause_room():
+    """A terminal paused in the chat room and left (1.3.0): the pause has the
+    line's idle limit there too, where no idle clock runs. A catch: before,
+    it kept the node until the call limit."""
+    def body(tmp, t, port, pin):
+        ok = check("the line answers", serial_call(t))
+        ok &= check("and logs in", login(t, "SerialRoom"))
+        t.buf.clear()
+        t.send(b"chat\r")
+        ok &= check("into the room, listed in it", t.wait_for(b"SerialRoom", 6))
+        t.pump(board_secs(2))
+        t.send(b"\x13")
+        ok &= check("left paused, the line hangs up",
+                    "No key for a while" in copy_log(tmp, "No key for a while", board_secs(60) + 8))
+        return ok
+    return serial_test("paused in the chat room", {"line_flow": "xonxoff"}, body)
+
+
+def test_serial_line_refused_once():
+    """A carrier that stays up on a shut down board (1.3.0) is told so once,
+    not every five seconds for as long as it is up. A catch."""
+    def body(tmp, t, port, pin):
+        if not PASSWORD:
+            print("  SKIP  needs the sysop password")
+            return True
+        s = Caller(ansi=True, port=port)
+        s.wait_for(b"Enter your handle", 10)
+        login(s, "SerialDown")
+        s.send(f"bye {PASSWORD}\r".encode())
+        ok = check("a sysop over telnet", s.wait_for(b"SysOp node", 6))
+        s.pump(1)
+        s.send(b"shutdown 10\r")
+        ok &= check("shuts the board down",
+                    "SHUTDOWN complete" in copy_log(tmp, "SHUTDOWN complete", board_secs(10) + 8))
+        pin(13, "0")
+        t.pump(board_secs(18) + 1)
+        ok &= check("the carrier is told once", t.buf.count(b"has been shut down") == 1)
+        s.close()
+        return ok
+    return serial_test("a carrier left up on a board shut down",
+                       {"line_hangup": "dcd", "line_pin": "13"}, body, pins={13: "1"})
+
+
+def test_serial_set_until_start():
+    """SERIAL SET lasts until the plugin next starts (1.3.0), as documented,
+    on a board whose file names no speed. A catch: the speed outlived it."""
+    print("Serial bridge: SERIAL SET until the next start")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop password")
+        return True
+    port = PORT + 4484
+    tmp = copy_data()
+    cfg = tmp / "data" / "user" / "system.cfg"
+    cfg.write_text(re.sub(r"(?m)^(baud|format)\s*=.*\n", "", cfg.read_text()))
+    proc = start_copy(tmp, (str(port),))
+    try:
+        copy_log(tmp, "serial: rx", 30)
+        s = Caller(ansi=True, port=port)
+        s.wait_for(b"Enter your handle", 10)
+        login(s, "SerialSet")
+        s.send(f"bye {PASSWORD}\r".encode())
+        ok = check("a sysop", s.wait_for(b"SysOp node", 6))
+        s.pump(1)
+        s.send(b"serial set 9600 7E1\r")
+        ok &= check("sets the speed", s.wait_for(b"9600 7E1", 5))
+        text = cfg.read_text()
+        cfg.write_text(text.replace("[plugin:serial]", "[plugin:serial]\nline_idle = 9", 1))
+        ok &= check("the plugin starts again", cfg_reload(s))
+        s.buf.clear()
+        s.send(b"serial status\r")
+        ok &= check("at the speed it ships with", s.wait_for(b"115200 8N1", 5))
+        s.close()
+        return ok
+    finally:
+        stop_copy(proc, tmp)
+
+
+def test_serial_line_petscii():
+    """XON/XOFF is not taken from a PETSCII caller (1.3.0): 0x13 is HOME and
+    0x11 cursor down on a C64, so HOME froze the screen until cursor down. A
+    catch."""
+    def body(tmp, t, port, pin):
+        t.ansi = False
+        t.send(b"\r")
+        ok = check("asked which terminal", t.wait_for(b"BACKSPACE", board_secs(4) + 4))
+        t.send(b"\x14")
+        t.wait_for(b"COLUMNS", 4)
+        t.send(b"4")
+        ok &= check("a PETSCII caller at the handle prompt",
+                    t.wait_for(pet("Enter your handle"), board_secs(8) + 6))
+        t.pump(board_secs(1))
+        t.buf.clear()
+        t.send(b"\x13" + pet("Abc"))
+        ok &= check("HOME does not stop the screen", t.wait_for(pet("bc"), board_secs(3) + 1))
+        return ok
+    return serial_test("HOME on a PETSCII terminal", {"line_flow": "xonxoff", "line_idle": "10"}, body)
+
+
+def test_serial_line_modem_words():
+    """A modem's result codes are not a caller (1.3.0). RING on a line with no
+    carrier pin used to answer it, sending the probe at a modem still
+    ringing; NO CARRIER was typed into the caller's prompt and the call sat
+    there until the idle limit. A catch. Typing NO CARRIER ends nothing."""
+    def body(tmp, t, port, pin):
+        for word in (b"\r\nRING\r\n", b"\r\nOK\r\n", b"\r\nNO CARRIER\r\n", b"\x00\x00"):
+            t.send(word)
+            t.pump(board_secs(1))
+        ok = check("RING, OK, NO CARRIER and a break do not answer the line",
+                   len(t.buf) == 0 and "answered" not in copy_log(tmp, "answered", 0.2))
+        t.send(b"\r\nCONNECT 2400\r\n")
+        ok &= check("CONNECT does", t.wait_for(b"Enter your handle", board_secs(6) + 6))
+        ok &= check("and the caller logs in", login(t, "SerialModem"))
+        t.buf.clear()
+        t.send(b"NO CARRIER\r")
+        ok &= check("typed at the prompt, NO CARRIER is only an unknown command",
+                    t.wait_for(b"Unknown command", 5) and
+                    "HANGUP" not in copy_log(tmp, "HANGUP", 0.3))
+        t.send(b"\r\nNO CARRIER\r\n")
+        log = copy_log(tmp, "HANGUP (carrier lost)", 5)
+        ok &= check("said by the modem it ends the call",
+                    re.search(rf"node {MAX_NODES} HANGUP \(carrier lost\)", log) is not None)
+        return ok
+    return serial_test("a modem's own words", {"line_idle": "10"}, body)
+
+
+def test_serial_line_carrier_bounce():
+    """Carrier detect that bounces, and one that stays up (1.3.0). One low
+    reading of the pin ended the call; four in a row, a fifth of a second, do
+    now. And a logoff with the carrier still up rang the line round for ever:
+    detection, a minute's prompt, hang up, answer again. It waits for a key
+    or a new carrier. A catch, both."""
+    def body(tmp, t, port, pin):
+        pin(13, "0")
+        ok = check("carrier up: the line answers", t.wait_for(b"Enter your handle", 12))
+        ok &= check("and logs in", login(t, "SerialBounce"))
+        for _ in range(5):
+            pin(13, "1")
+            time.sleep(0.08)
+            pin(13, "0")
+            time.sleep(0.3)
+        ok &= check("a carrier that bounces does not end the call",
+                    "carrier lost" not in copy_log(tmp, "carrier lost", 0.3))
+        t.send(b"bye\r")
+        log = copy_log(tmp, "HANGUP (hangup)", 30)
+        ok &= check("the caller logs off", "HANGUP (hangup)" in log)
+        t.pump(0.5)                                       # the goodbye, still in the pty
+        t.buf.clear()
+        t.pump(6)
+        ok &= check("with the carrier still up, the line does not ring itself", len(t.buf) == 0)
+        t.send(b"\r")
+        ok &= check("a key calls again", t.wait_for(b"Enter your handle", 12))
+        pin(13, "1")
+        ok &= check("and the carrier dropping still ends it",
+                    "HANGUP (carrier lost)" in copy_log(tmp, "HANGUP (carrier lost)", 5))
+        t.buf.clear()
+        time.sleep(2)
+        pin(13, "0")
+        ok &= check("a new carrier answers by itself", t.wait_for(b"Enter your handle", 12))
+        return ok
+    return serial_test("a carrier that bounces, and one left up",
+                       {"line_hangup": "dcd", "line_pin": "13", "line_idle": "10"}, body, pins={13: "1"})
+
+
+def test_serial_line_seven_bits():
+    """A 7E1 terminal (1.3.0). The host drops the eighth bit as the wire
+    does. The probe's PETSCII clear, 0x93, arrived as XOFF, and an ANSI
+    terminal was given UTF-8 or CP437 art, which arrived as letters. A
+    catch."""
+    def body(tmp, t, port, pin):
+        t.ansi = False
+        t.send(b"\r")
+        ok = check("a terminal that answers no probe is asked", t.wait_for(b"BACKSPACE", board_secs(4) + 4))
+        ok &= check("and is sent no XOFF on the way", b"\x13" not in t.buf)
+        t.send(b"\x1b[1;1R\x1b[1;1R")                    # it was ANSI after all, and slow
+        t.ansi = True
+        ok &= check("an ANSI terminal", t.wait_for(b"Enter your handle", board_secs(8) + 6))
+        ok &= check("in ASCII, whatever the probe said",
+                    "ANSI-ASCII" in copy_log(tmp, "ANSI-ASCII", 3))
+        ok &= check("and logs in", login(t, "SerialSeven"))
+        t.pump(board_secs(2))
+        t.buf.clear()
+        t.send(b"who\r")
+        t.wait_for(b"Main", 6)
+        ok &= check("a list's rule is a row of dashes", b"-----" in plain(t.buf))
+        ok &= check("in colour", b"\x1b[" in t.buf)
+        return ok
+    return serial_test("seven data bits", {"format": "7E1", "line_idle": "10"}, body)
+
+
+def test_serial_line_slow_login():
+    """The login clock at 300 baud (1.3.0). The handle prompt's minute ran
+    from when the board queued it, not from when a slow line had printed it,
+    so a caller met "Still there?" with the prompt. A catch."""
+    def body(tmp, t, port, pin):
+        t.send(b"\r")
+        ok = check("the prompt arrives", t.wait_for(b"Enter your handle", board_secs(110) + 5))
+        t.pump(board_secs(18))
+        ok &= check("and the caller has the time it promises before a warning",
+                    b"Still there" not in t.buf and "IDLE TIMEOUT" not in copy_log(tmp, "IDLE TIMEOUT", 0.2))
+        ok &= check("which still comes", t.wait_for(b"Still there", board_secs(35) + 3))
+        return ok
+    return serial_test("the login clock at 300 baud", {"baud": "300", "line_idle": "10"}, body,
+                       {"BBS_HOST_SERIAL_PACE": "1"})
+
+
+def test_serial_line_dtr_released():
+    """DTR and a line switched off or changed with a call on (1.3.0). stop()
+    leaves DTR up, since a CONFIG save starts the line again and a modem that
+    saw it fall would hang up on a caller who is staying; the call's end lets
+    it go, or the next start when the pin changed. Proved by taking release()
+    out of lineEnded and out of startLine."""
+    def body(tmp, t, port, pin):
+        if not PASSWORD:
+            print("  SKIP  needs the sysop password")
+            return True
+        cfg = tmp / "data" / "user" / "system.cfg"
+
+        def edit(**kv):
+            cfg.write_text(cfg_with(cfg.read_text(), {("plugin:serial", k): v for k, v in kv.items()}))
+            return cfg_reload(s)
+
+        def last(n, log):
+            says = re.findall(rf"serial-pin {n} (high|low)", log)
+            return says[-1] if says else None
+
+        ok = check("the line answers", serial_call(t))
+        ok &= check("and logs in", login(t, "SerialDtr"))
+        ok &= check("with DTR up (low, behind a MAX3232)", last(13, copy_log(tmp, "serial-pin 13 low")) == "low")
+        s = Caller(ansi=True, port=port)
+        s.wait_for(b"Enter your handle", 10)
+        login(s, "SerialSys")
+        s.send(f"bye {PASSWORD}\r".encode())
+        ok &= check("a sysop over telnet", s.wait_for(b"SysOp node", 6))
+        s.pump(1)
+        ok &= check("a save that changes nothing of the line", edit(line_idle="9"))
+        time.sleep(0.5)
+        log = copy_log(tmp, "never", 0.2)
+        ok &= check("keeps the call and DTR", "HANGUP (the serial" not in log and last(13, log) == "low")
+        ok &= check("the DTR pin moved to 14", edit(line_pin="14"))
+        time.sleep(0.5)
+        log = copy_log(tmp, "never", 0.2)
+        ok &= check("lets 13 go and raises 14", last(13, log) == "high" and last(14, log) == "low")
+        ok &= check("the plugin switched off", edit(enabled="no"))
+        log = copy_log(tmp, "switched off)", 4)
+        time.sleep(0.5)
+        log = copy_log(tmp, "never", 0.2)
+        ok &= check("ends the call and drops DTR",
+                    f"node {MAX_NODES} HANGUP (the serial line was switched off)" in log
+                    and last(14, log) == "high")
+        s.close()
+        return ok
+    return serial_test("DTR when the line is switched off",
+                       {"line_hangup": "dtr", "line_pin": "13", "line_idle": "10"}, body)
+
+
+def test_serial_line_staff_idle():
+    """Staff off the clock skip the line's idle limit, as they do telnet's
+    (1.3.0). Proved by taking the unlimited() test out of lineTick."""
+    def body(tmp, t, port, pin):
+        if not PASSWORD:
+            print("  SKIP  needs the sysop password")
+            return True
+        ok = check("the line answers", serial_call(t))
+        ok &= check("and logs in", login(t, "SerialStaff"))
+        t.send(f"bye {PASSWORD}\r".encode())
+        ok &= check("a sysop on the line", t.wait_for(b"SysOp node", 6))
+        t.pump(board_secs(75))
+        t.buf.clear()
+        t.send(b"\r")
+        ok &= check("75 s with no key at a one minute limit: still on",
+                    t.wait_for(b"Sysop", 4) and
+                    "No key for a while" not in copy_log(tmp, "No key for a while", 0.2))
+        return ok
+    return serial_test("staff and the idle limit", {}, body)
+
+
+def test_serial_line_locked_question():
+    """The sysop's account on a line locked by wrong staff passwords (1.3.0).
+    The login still asked "Sysop password:", where a right answer was refused
+    and ended the call. Not asked now. A catch."""
+    def body(tmp, t, port, pin):
+        if not PASSWORD:
+            print("  SKIP  needs the sysop password")
+            return True
+        ok = check("the line answers", serial_call(t))
+        ok &= check("and logs in", login(t, "SerialOwner"))
+        t.send(f"bye {PASSWORD}\r".encode())
+        ok &= check("which makes it the sysop's account", t.wait_for(b"SysOp node", 6))
+        t.pump(1)
+        t.send(b"bye\r")
+        t.wait_for(b"NO CARRIER", board_secs(20) + 4)
+        for i in range(3):
+            time.sleep(board_secs(7.5))
+            ok &= check(f"call {i + 1} answers", serial_call(t, 25))
+            login(t, "SerialOwner", wait_main=False)
+            ok &= check("and is asked", t.wait_for(b"Sysop password", 8))
+            t.send(b"wrong-guess\r")
+            if i < 2:
+                t.wait_for(b"Main", 6)
+                t.send(b"bye\r")
+            t.wait_for(b"NO CARRIER", board_secs(20) + 4)
+        time.sleep(board_secs(7.5))
+        ok &= check("the line answers once more", serial_call(t, 25))
+        login(t, "SerialOwner", wait_main=False)
+        ok &= check("locked, it goes to the prompt without the question",
+                    t.wait_for(b"Main", 8) and b"Sysop password" not in t.buf)
+        return ok
+    return serial_test("the sysop question on a locked line", {"line_idle": "10"}, body)
+
+
 def test_ham_beside_serial():
     """The radio beside the serial caller line, and through a CONFIG save (1.3.0).
 
@@ -25681,6 +26085,11 @@ ORDER_NAMES = [
     "test_ham_blank_answer", "test_ham_claim_cleared", "test_ham_takes_no_calls",
     "test_serial", "test_serial_line", "test_serial_line_dcd", "test_serial_line_local", "test_serial_line_xoff",
     "test_serial_line_staff_count",
+    "test_serial_line_xoff_late", "test_serial_line_pause_idle", "test_serial_line_petscii",
+    "test_serial_line_modem_words", "test_serial_line_carrier_bounce", "test_serial_line_seven_bits",
+    "test_serial_line_slow_login", "test_serial_line_dtr_released", "test_serial_line_staff_idle",
+    "test_serial_line_locked_question",
+    "test_serial_line_pause_room", "test_serial_line_refused_once", "test_serial_set_until_start",
     "test_motd", "test_idle_login", "test_busy",
     "test_screens", "test_exit_screen", "test_welcome_connecting", "test_paced_chatin",
     "test_seeded_screens_follow",
@@ -28201,6 +28610,8 @@ PROFILE_CARD = ["s3", "ws43b", "ws2", "wseth", "mf35", "mf35v2", "g4848"]
 # so; parallel.py puts them on a lane with the real clock. The reason is the
 # value.
 REALTIME = {
+    "test_serial_line_carrier_bounce":
+        "a pin held 80 ms against four 50 ms polls; at x4 it is a drop",
     "test_announce_join_prompt":
         "sleeps 31 real seconds past a post against the directory's own 30 s "
         "limit, which a stand-in directory keeps on the wall clock",

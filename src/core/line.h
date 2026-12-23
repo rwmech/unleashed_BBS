@@ -130,6 +130,8 @@ enum : uint8_t {
                         // plain logoff and counts nothing (RF)
     F_ASCII   = 0x04,   // no detection probe: plain ASCII at cols x rows
                         // from the first byte (RF: no ESC on the air)
+    F_7BIT    = 0x08,   // seven data bits: nothing over 0x7F gets there, so
+                        // no CP437 and no UTF-8, whatever the probe says
 };
 
 struct Line;
