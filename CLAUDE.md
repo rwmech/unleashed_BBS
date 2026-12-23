@@ -2525,8 +2525,8 @@ this tree.
     and its image is 92% of the 1.5 MB slot (119,744 left). The Freenove, which
     does carry packet radio, has 3,016. The next core change that costs either
     a few hundred bytes needs somewhere to take them from first.
-    It took five hours, not 45 minutes: the harness was running beside the
-    start of it, and each env rebuilds the whole IDF.
+    It took five hours (6 to 29 minutes an env) where an earlier pass took 45
+    minutes. Why was not looked into.
   - **Open, and Rob's: the board does nothing at all without a network.**
     `bbsTask` waits for Wi-Fi or Ethernet before `Bbs::begin`, so a TNC or a
     terminal on a serial line is dead on a board with no router in range,
