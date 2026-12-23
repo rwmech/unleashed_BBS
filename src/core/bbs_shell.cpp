@@ -269,7 +269,7 @@ const Command* Bbs::coreCommands(uint8_t& count) {
           Menu::Staff, 2 },
         { "USER", "", PERM_USERS, CF_HELPONLY, "USER EDIT h", "edit account h", nullptr,
           Menu::Staff, 3 },
-        { "USER", "", PERM_USERS, CF_HELPONLY, "USER DEL h", "delete account h", nullptr,
+        { "USER", "", PERM_USERS, CF_HELPONLY, "USER DEL h", "retire account h", nullptr,
           Menu::Staff, 4 },
         { "KICK", "", PERM_KICK, CF_NONE, "KICK n [msg]", "disconnect node n",
           [](Bbs& b, Session& s, const char* a, uint32_t n) { b.cmdKick(s, a, n); b.prompt(s); },

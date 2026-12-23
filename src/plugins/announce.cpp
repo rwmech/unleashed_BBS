@@ -657,7 +657,10 @@ void activity(uint16_t& calls, uint32_t& minutes) {
     uint8_t  n = calllog::count();
     for (uint8_t i = 0; i < n; ++i) {
         CallRec r;
-        if (!calllog::get(i, r) || !r.start || r.start < since) continue;
+        // A hidden part of a call is neither a call nor minutes to anybody
+        // outside: the call it belongs to is in the log already (1.3.0).
+        if (!calllog::get(i, r) || !r.start || r.start < since ||
+            (r.flags & CallRec::F_HIDDEN)) continue;
         ++calls;
         minutes += r.secs / 60u;
     }

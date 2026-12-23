@@ -92,6 +92,7 @@ struct Command;
 //        systemFolder (the photo system's pruning, for every camera).
 //   1.3  1.2.0-link.18: satwords' camera sat lines (kCamSat, kSnap*) and
 //        linkp::onWire.
+//   1.4  1.3.0: PluginSetting::check and PF_KEEP.
 //
 // A plugin says what it was written against, in one of its sources:
 //   UNLEASHED_PLUGIN_API(1, 0);
@@ -99,7 +100,7 @@ struct Command;
 // instead of with an error about a positional field.
 // ---------------------------------------------------------------------------
 #define BBS_PLUGIN_API_MAJOR 1
-#define BBS_PLUGIN_API_MINOR 3
+#define BBS_PLUGIN_API_MINOR 4
 #define UNLEASHED_PLUGIN_API(major, minor)                                                     \
     static_assert((major) == BBS_PLUGIN_API_MAJOR,                                             \
                   "this plugin is for another major version of the unleashed plugin API");    \

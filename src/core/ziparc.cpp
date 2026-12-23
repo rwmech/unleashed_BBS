@@ -680,6 +680,9 @@ ZipExport::Wrote ZipExport::writeFile(FILE* out, uint8_t* buf, size_t cap, size_
                     done   += n;
                     continue;
                 }
+                // A read that failed is not the end of the file: the zip
+                // would carry a cut file under a good CRC (1.3.0).
+                if (f_ && ferror(f_)) { abort(); return Wrote::Failed; }
                 abort();
                 // The entry has ended: its CRC and sizes go back into the
                 // local header, 14 bytes in, and the file carries on at its

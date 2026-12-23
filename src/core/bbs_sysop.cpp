@@ -1137,10 +1137,11 @@ constexpr CfgField kNetwork[] = {
 #if BBS_HAS_SSH
     // SSH's own port (1.1.2, the S3), after CGNAT so no row before it moves.
     // Next restart, like port; 0 is off. SSH still works on the telnet port
-    // for clients that speak first; this one is for SyncTERM 1.9 and older.
+    // for clients that speak first; this one is for clients that wait to hear
+    // the board. It does not help SyncTERM 1.9 and older: no common cipher.
     { "ssh_port",      "SSH port", CK_NUM,  0, 0, 5, "0 is off. Used from the next restart.",
-      "SSH port (SyncTERM)",
-      "SSH that speaks first, for SyncTERM 1.9 and older. 0 off. Next restart." },
+      "SSH's own port",
+      "SSH that speaks first, for clients that wait to hear it. 0 off. Next restart." },
     // How many SSH callers at once (1.2.2, Rob: ten lines, "or make it
     // configurable for memory purposes"). After ssh_port, so the two SSH
     // rows read together and no row before them moves: cgnat_local is still
@@ -2500,8 +2501,8 @@ bool pinTaken(const Term& t, const CfgField& self, long pin, char* msg, size_t n
         const bool sdPage = pp && !strcmp(pp->info.name, "sd");
         for (long c : kPanelCard) {
             if (c != pin || sdPage) continue;
-            if (wide) snprintf(msg, n, "GPIO %ld is the SD card's and the panel's setup line. Pick another.", pin);
-            else      snprintf(msg, n, "GPIO %ld is the card's and panel's.", pin);
+            if (wide) snprintf(msg, n, "GPIO %d is the SD card's and the panel's setup line. Pick another.", static_cast<int>(pin));
+            else      snprintf(msg, n, "GPIO %d is the card's and panel's.", static_cast<int>(pin));
             return true;
         }
     }

@@ -14,7 +14,7 @@ source. See the LICENSE file for terms.
 
 # Plugins
 
-Applies to versions: firmware 1.3.0., plugin API 1.3.
+Applies to versions: firmware 1.3.0, plugin API 1.4.
 
 A plugin that files anything under a caller's handle must implement `onRename(old, new)`, because a handle is a display name and can change. Chat learned this the hard way: its mailbox and its room ban list were both keyed by handle, so renaming somebody hid their own unread mail from them and walked them straight out of a ban, and neither failure said anything at all. The hook is called after `users.txt` has been written and only when that write succeeded.
 
@@ -436,7 +436,7 @@ a board's firmware at a pinned commit, without an edit to the core. LINK.md,
   `UNLEASHED_PLUGIN_API(1, 0);` in one of its sources. `BBS_PLUGIN_API_MAJOR`
   and `BBS_PLUGIN_API_MINOR` in `plugin.h` are the core's: the minor goes up
   with anything added that a plugin may use (1.0 was the first; `plugin.h`
-  lists what each added, up to 1.3), the major only
+  lists what each added, up to 1.4), the major only
   for a break. A plugin that needs a newer core fails to compile with a
   sentence saying so.
 - Its sources include the core's headers from `src/`:
