@@ -1051,11 +1051,10 @@ void Bbs::openSession(Session& s, int fd, const char* ip, uint32_t ipAddr, Role 
 // everybody was told they had gone.
 // ---------------------------------------------------------------------------
 void Bbs::logCall(Session& s, uint32_t now, bool hidden) {
-    uint32_t secs = (now - s.loginAt) / 1000u;
-    // loginEpoch moves on when staff hide or show, loginAt (the clock of the
-    // time limits) does not: the shorter of the two is this part of the call.
-    const uint32_t e = clk::epoch();
-    if (s.loginEpoch && e >= s.loginEpoch && e - s.loginEpoch < secs) secs = e - s.loginEpoch;
+    // partAt and loginEpoch move on when staff hide or show, loginAt (the
+    // clock of the time limits) does not. The length is the board's own
+    // clock, never the time of day: a board with no network has none.
+    const uint32_t secs = plat::since(now, s.partAt) / 1000u;
     CallRec r;
     strncpy(r.user, s.user, BBS_USER_MAX);
     strncpy(r.ip, s.ip, sizeof(r.ip) - 1);
@@ -1073,7 +1072,18 @@ void Bbs::logCall(Session& s, uint32_t now, bool hidden) {
     r.start   = s.loginEpoch;
     r.secs    = secs;
     calllog::append(r);
-    if (!hidden) saveCallStats(s, now, secs);    // queued: written by a later pass (1.1.2)
+    saveCallStats(s, now, !hidden);              // queued: written by a later pass (1.1.2)
+    s.partAt     = now;                          // the next part, if there is one
+    s.loginEpoch = clk::epoch();
+}
+
+// showPart: see bbs.h. A hidden part under a minute is not worth one of the
+// log's fifty places, but it is still time on the board.
+void Bbs::showPart(Session& s, uint32_t now) {
+    if (plat::since(now, s.partAt) >= 60000u) { logCall(s, now, true); return; }
+    saveCallStats(s, now, false);
+    s.partAt     = now;
+    s.loginEpoch = clk::epoch();
 }
 
 // ---------------------------------------------------------------------------
@@ -2344,6 +2354,7 @@ void Bbs::completeLogin(Session& s, uint32_t now) {
     s.loggedIn   = true;
     s.rank       = s.guest ? 0 : s.edit.level;
     s.loginAt    = now;
+    s.partAt     = now;
     s.loginEpoch = clk::epoch();
     s.acctId     = s.guest ? 0 : s.edit.id;         // the call's figures go here (1.1.2)
     s.acctGen    = users::idGen();                  // unless a restore moves the ids on
@@ -3108,9 +3119,11 @@ __attribute__((noinline)) static uint32_t accountIdNow(const char* handle) {
 }
 
 // ---------------------------------------------------------------------------
-// saveCallStats: at logoff, count the call and the day's minutes
+// saveCallStats: at logoff, count the call and the day's minutes; when staff
+// stop being hidden, the minutes alone (1.3.0), or HIDE was a way past the
+// daily limit for a co-sysop without NOLIMITS
 // ---------------------------------------------------------------------------
-void Bbs::saveCallStats(Session& s, uint32_t now, uint32_t secs) {
+void Bbs::saveCallStats(Session& s, uint32_t now, bool call) {
     // One 16-byte record in place since 1.1.2 (users::statsPut), not users.txt
     // parsed and written back whole: that was every account on every
     // hang-up, 28 block erases at 250 accounts, each one stopping both cores.
@@ -3126,16 +3139,23 @@ void Bbs::saveCallStats(Session& s, uint32_t now, uint32_t secs) {
     if (s.guest || s.role == Role::Busy || !s.acctId) return;
     const uint32_t id = s.acctGen == users::idGen() ? s.acctId : accountIdNow(s.user);
     if (!id) return;
-    uint32_t mins = (secs + 59u) / 60u;
-    users::statsAdd(id, s.loginEpoch, clk::dayKey(now),
+    // Whole minutes begun since the login, less those begun before this part:
+    // the parts of a call add up to what one call that long would cost,
+    // however often it was split.
+    const uint32_t upTo   = (plat::since(now, s.loginAt) / 1000u + 59u) / 60u;
+    const uint32_t before = (plat::since(s.partAt, s.loginAt) / 1000u + 59u) / 60u;
+    const uint32_t mins   = upTo > before ? upTo - before : 0;
+    users::statsAdd(id, call ? s.loginEpoch : 0, clk::dayKey(now),
                     static_cast<uint16_t>(mins > 0xFFFF ? 0xFFFF : mins),
-                    s.role == Role::Caller && !unlimited(s));
+                    s.role == Role::Caller && !unlimited(s), call);
 }
 
 uint16_t Bbs::dayMinutesUsed(const char* handle, uint32_t now) {
     UserRec u;
     if (!users::find(handle, u)) return 0;
-    return u.dayKey == clk::dayKey(now) ? u.dayMinutes : 0;
+    const uint32_t day  = clk::dayKey(now);
+    const uint32_t used = (u.dayKey == day ? u.dayMinutes : 0u) + users::statsPending(u.id, day);
+    return static_cast<uint16_t>(used > 0xFFFF ? 0xFFFF : used);
 }
 
 // ---------------------------------------------------------------------------

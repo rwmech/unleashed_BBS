@@ -6025,6 +6025,100 @@ def _whois_calls(c, handle):
     return int(m.group(1)) if m else None
 
 
+def test_lurk_hidden_minutes():
+    """Time spent hidden is time on the board (1.3.0), on a copy whose
+    co-sysop 1 has HIDE and no NOLIMITS. **The catches: DROP reset the clock
+    before the hidden part was logged, so LAST never had it, from a co-sysop's
+    line or the sysop node; and its minutes never reached the day's, so
+    HIDE was a way past the daily limit.** Its calls count stays one a
+    visible part. Waits out a minute of the board's clock."""
+    import struct
+    print("Staff: the minutes spent hidden")
+    if not CO1:
+        print("  SKIP  no co-sysop 1 password")
+        return True
+    port = PORT + 4460
+    tmp = copy_data()
+    cfg = tmp / "data" / "user" / "system.cfg"
+    # The whole matrix: a section in the file replaces the shipped one.
+    cfg.write_text(cfg.read_text() + "\n[access]\nNODES X X X\nHIDE X X -\nNOLIMITS X - -\n")
+    proc = start_copy(tmp, (str(port),))
+    try:
+        for _ in range(40):                  # refused until it listens
+            up = port_answers(port, 2)
+            if up:
+                break
+            time.sleep(0.25)
+        if not check("the copy answers", up):
+            return False
+
+        def figures(handle):
+            text = (tmp / "data" / "user" / "users.txt").read_text()
+            uid = int(re.search(r"\[" + handle + r"\][^\[]*?\bid = (\d+)", text).group(1))
+            rec = (tmp / "data" / "user" / "callstats.dat").read_bytes()[uid * 16:uid * 16 + 16]
+            _i, _l, _d, calls, mins = struct.unpack("<IIIHH", rec)
+            return calls, mins
+
+        c = ansi_login("MinuteCo", port=port)
+        node = c.node()
+        c.send(f"bye {CO1}\r".encode())
+        ok = check("a co-sysop with HIDE", c.wait_for(b"access on node", 5))
+        s = ansi_login("MinuteBoss", port=port)
+        s.send(b"bye testsysop\r")
+        s.wait_for(b"Sysop:", 5)
+        drain(c)
+        drain(s)
+        c.send(b"hide\r")
+        s.send(b"lurk\r")
+        s.wait_for(b"Lurking", 5)
+        c.pump(1.0)
+        ok &= check(f"hidden: one call, one minute {figures('MinuteCo')}", figures("MinuteCo") == (1, 1))
+        end = time.time() + board_secs(64)
+        while time.time() < end:
+            c.pump(0.5)
+            s.pump(0.1)
+        c.send(b"drop\r")
+        s.send(b"drop\r")
+        ok &= check("both drop their access", c.wait_for(b"access dropped", 5) and
+                    s.wait_for(b"Back on node", 5))
+        c.pump(1.0)
+        ok &= check(f"DROP banks the hidden minute, not a call {figures('MinuteCo')}",    # catch
+                    figures("MinuteCo") == (1, 2))
+        s.send(b"bye testsysop\r")
+        s.wait_for(b"Sysop:", 5)
+        s.pump(0.5)
+        s.buf.clear()
+        s.send(b"last\r")
+        s.wait_for(b"Last callers", 5)
+        s.pump(0.8)
+        rows = render_lines(s.buf)
+        co = [r for r in rows if "MinuteCo " in r and "hidden" in r]
+        boss = [r for r in rows if "MinuteBoss " in r and "hidden" in r]
+        ok &= check("LAST has the co-sysop's hidden part", len(co) == 1)                 # catch
+        ok &= check("and the sysop's, on the sysop node",                                # catch
+                    len(boss) == 1 and re.search(r"MinuteBoss +S ", boss[0]) is not None)
+        if not ok:
+            print("\n".join("        " + r for r in rows))
+        # And a hang-up while hidden, the other way a hidden part ends.
+        c.send(f"bye {CO1}\r".encode())
+        c.wait_for(b"access on node", 5)
+        c.send(b"hide\r")
+        c.pump(1.0)
+        was = figures("MinuteCo")
+        end = time.time() + board_secs(64)
+        while time.time() < end:
+            c.pump(0.5)
+            s.pump(0.1)
+        c.close()
+        time.sleep(1.5)
+        ok &= check(f"a hang-up while hidden banks its minutes too {was} {figures('MinuteCo')}",   # catch
+                    figures("MinuteCo") == (was[0], was[1] + 1))
+        s.close()
+        return ok
+    finally:
+        stop_copy(proc, tmp)
+
+
 def test_lurk_leaves_no_trace():
     """Nothing a caller can ask for tells a lurk from a hang-up (power hour).
 
@@ -24750,6 +24844,44 @@ def test_room_hears_every_ending():
     return ok
 
 
+def test_room_lurker_lets_go():
+    """A hidden sysop who ends a private conversation is gone to the caller
+    who was in it (1.3.0): their next line says so, once, and the one after
+    is the room's. **The catch: every line they typed got /p's usage and the
+    marker never went.**"""
+    print("Chat room: a lurker's private conversation, ended")
+    b = ansi_login("LetGoBee")
+    c = ansi_login("LetGoCee")
+    nb = b.node()
+    s = cfg_sysop("LetGoBoss")
+    s.send(b"lurk\r")
+    s.wait_for(b"Lurking", 5)
+    _in_room(b, c, s)
+    s.send(f"/p {nb}*\r".encode())
+    s.wait_for(b"Talking to #", 5)
+    b.buf.clear()
+    s.send(b"a word in private\r")
+    ok = check("a hidden sysop's private arrives", b.wait_for(b"a word in private", 5))
+    b.send(b"/p s*\r")
+    ok &= check("and the caller can answer it", b.wait_for(b"Talking to #S", 5))
+    s.send(b"/p*\r")
+    s.pump(0.8)
+    b.pump(0.3)
+    b.buf.clear()
+    b.send(b"are you still there\r")
+    ok &= check("ended by the hidden one: they have gone",                       # catch
+                b.wait_for(b"They have gone. That line was not sent.", 5))
+    b.pump(0.4)
+    c.buf.clear()
+    b.send(b"back in the room\r")
+    ok &= check("and the next line is the room's",                               # catch
+                c.wait_for(b"back in the room", 5))
+    for x in (b, c, s):
+        x.close()
+    time.sleep(0.5)
+    return ok
+
+
 def test_room_reply_then_shell_mail():
     """Mail answered from the room, then mail written from the shell (power
     hour). What the room said while the reply was written is shown when it
@@ -26047,7 +26179,7 @@ GROUPS = {
     # a change to it can break either end.
     "messaging": ["mail", "forums", "chat", "room_commands", "room_new", "room_quit",
                   "survives_notice", "config_forum", "room_time", "bell", "codes_in",
-                  "room_narrow", "room_private", "room_squelch", "room_line_full", "room_hears", "room_reply", "room_lines",
+                  "room_narrow", "room_private", "room_squelch", "room_line_full", "room_hears", "room_lurker", "room_reply", "room_lines",
                   "long_help", "info_pages", "operator", "notices_in", "ring_mail",
                   "sysop_account", "mail_in_place", "time_warn"],
     # The subsystems that own a session and draw their own screens.
@@ -26109,7 +26241,7 @@ ORDER_NAMES = [
     "test_announce_badges", "test_announce_directory",
     "test_chat", "test_room_commands", "test_room_new_commands", "test_room_private", "test_room_quit_logoff",
     "test_room_time_staff_only", "test_time_warn_in_plugins", "test_bell", "test_codes_in_messages", "test_fx_codes", "test_room_narrow_effects",
-    "test_room_narrow_whole_line", "test_room_line_full_says_so", "test_room_hears_every_ending", "test_room_reply_then_shell_mail", "test_room_lines_scrolled_past", "test_room_private_own_tag", "test_last_node_ten", "test_room_squelch_ten",
+    "test_room_narrow_whole_line", "test_room_line_full_says_so", "test_room_hears_every_ending", "test_room_lurker_lets_go", "test_room_reply_then_shell_mail", "test_room_lines_scrolled_past", "test_room_private_own_tag", "test_last_node_ten", "test_room_squelch_ten",
     "test_long_help",
     "test_info_pages",
     "test_mail", "test_prompt_survives_notice", "test_menus", "test_sysinfo", "test_calls_one_screen", "test_signs_name_board", "test_hardware",
@@ -26127,7 +26259,7 @@ ORDER_NAMES = [
     "test_sysop_burst", "test_sysop_burst_wrong",
     # The staff password that cannot be exhausted (1.3.0): on a copy.
     "test_sysop_spill_hold",
-    "test_lurk_reads_as_hangup", "test_drop_after_lurk", "test_lurk_leaves_no_trace",
+    "test_lurk_reads_as_hangup", "test_drop_after_lurk", "test_lurk_leaves_no_trace", "test_lurk_hidden_minutes",
     "test_config_parser_rules", "test_config_guards", "test_config_semicolon", "test_config_token_length", "test_config_info_page_note", "test_photos_config",
     "test_config_timezone", "test_config_tz_bad", "test_config_cycle_numbers", "test_config_silent",
     "test_config_sd_plugin",

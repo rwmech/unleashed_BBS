@@ -964,6 +964,7 @@ struct StatAdd {
     uint32_t dayKey;
     uint16_t minutes;
     bool     countMinutes;
+    bool     call;                                   // false: minutes only (1.3.0)
 };
 
 bool statsBump(const StatAdd& a) {
@@ -1003,7 +1004,7 @@ bool statsBump(const StatAdd& a) {
         const uint32_t total = static_cast<uint32_t>(r.dayMinutes) + a.minutes;
         r.dayMinutes = static_cast<uint16_t>(total > 0xFFFF ? 0xFFFF : total);
     }
-    if (r.calls < 0xFFFF) ++r.calls;
+    if (a.call && r.calls < 0xFFFF) ++r.calls;
     if (a.lastCall) r.lastCall = a.lastCall;
     // The seek between the read and the write is the one C asks for on an
     // update stream; on LittleFS it is inside the read's cache, so the write
@@ -1023,15 +1024,26 @@ uint8_t g_sqHead = 0;
 uint8_t g_sqN    = 0;
 } // namespace
 
-void statsAdd(uint32_t id, uint32_t lastCall, uint32_t dayKey, uint16_t minutes, bool countMinutes) {
+void statsAdd(uint32_t id, uint32_t lastCall, uint32_t dayKey, uint16_t minutes, bool countMinutes,
+              bool call) {
     if (!id) return;
+    if (!call && !(countMinutes && minutes)) return;     // nothing to add: not worth a write
     if (g_sqN == kStatQ) {                           // full: the oldest now, in order
         statsBump(g_sq[g_sqHead]);
         g_sqHead = static_cast<uint8_t>((g_sqHead + 1) % kStatQ);
         --g_sqN;
     }
-    g_sq[(g_sqHead + g_sqN) % kStatQ] = StatAdd{ id, lastCall, dayKey, minutes, countMinutes };
+    g_sq[(g_sqHead + g_sqN) % kStatQ] = StatAdd{ id, lastCall, dayKey, minutes, countMinutes, call };
     ++g_sqN;
+}
+
+uint32_t statsPending(uint32_t id, uint32_t dayKey) {
+    uint32_t n = 0;
+    for (uint8_t i = 0; i < g_sqN; ++i) {
+        const StatAdd& a = g_sq[(g_sqHead + i) % kStatQ];
+        if (a.id == id && a.dayKey == dayKey && a.countMinutes) n += a.minutes;
+    }
+    return n;
 }
 
 bool statsTick() {

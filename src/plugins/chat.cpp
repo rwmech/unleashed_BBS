@@ -1052,7 +1052,9 @@ bool seen(const Session& s) { return s.visible && !s.lurk; }
 // reach: the caller on node id, as s may name them in a room command. One who
 // is hidden is nobody (1.3.0), in the same words as an empty node: "/p s hi"
 // answered "sent" while /s said nobody was there. Staff reach everybody, and
-// so does whoever a hidden one is talking to, so they can answer.
+// a caller a hidden one is in private mode with (/p n*) can answer them for
+// as long as that lasts. A single /p n from a hidden one cannot be answered:
+// it reads as it would from somebody who said it and hung up.
 Session* reach(const Session& s, uint8_t id) {
     Session* o = inRoom(id);
     if (!o || o == &s || s.perms || seen(*o) || g_sticky[slotOf(*o)] == s.id) return o;
@@ -3462,7 +3464,10 @@ void onKey(Session& s, int k, uint32_t now) {
     // the marker exists to prevent.
     uint8_t stick = g_sticky[slotOf(s)];
     if (stick != 0xFF) {
-        if ((stick & kGone) || !inRoom(stick)) {
+        // reach, as the /p below asks (1.3.0): a hidden sysop who has ended
+        // their side is gone, and asking only whether they are in the room
+        // sent every line into /p's usage and never let the caller out.
+        if ((stick & kGone) || !reach(s, stick)) {
             wipeInput(s);
             tell(s, Color::LightRed, "They have gone. That line was not sent.");
             privateEnd(s, nullptr);
