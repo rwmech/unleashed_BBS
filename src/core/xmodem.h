@@ -278,6 +278,15 @@ public:
     bool running() const { return st_ == Stat::Sending || st_ == Stat::Receiving; }
     bool done()    const { return st_ == Stat::Done; }
     bool failed()  const { return st_ == Stat::Failed; }
+    // fileWhole: receiving, every byte of the file is here and only the
+    // goodbye is left, so an owner whose caller hangs up now keeps the file
+    // (1.3.0): the batch's closing block 0 under YMODEM, or the EOT the first
+    // of which is always NAKed. A short count says that EOT was a line hit.
+    bool fileWhole() const {
+        return st_ == Stat::Done ||
+               (st_ == Stat::Receiving &&
+                (yEnd_ || (eotSeen_ && blocks_ && (!ySize_ || bytes_ >= ySize_))));
+    }
     Stat status()  const { return st_; }
     Err  error()   const { return err_; }
     const char* errorText() const;

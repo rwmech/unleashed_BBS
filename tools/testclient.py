@@ -20043,7 +20043,10 @@ def test_files_names_and_staging():
                     (drop / "WORDS.BIN").exists() and
                     b"WORDS.BIN the uploader's own words" in cat.read_bytes() and
                     b"WORDS.BIN" not in pcat.read_bytes())
-        ok &= check("rejecting the other by number", area_key(s, b"r", "1", b"TAKEN.BIN thrown away."))
+        ok &= check("rejecting the other by number asks, by name",
+                    area_key(s, b"r", "1", b"Reject TAKEN.BIN?"))
+        s.send(b"y")
+        ok &= check("and Y throws it away", s.wait_for(b"TAKEN.BIN thrown away.", 5))
 
         c = ansi_login("HalfSender")
         ok &= check("a caller opens the drop box", enter_area(c, 5, b"[S5]"))
@@ -20059,12 +20062,30 @@ def test_files_names_and_staging():
         s.buf.clear()
         s.send(b"p")
         s.wait_for(b"Files>", 5)
-        ok &= check("P does not offer one still arriving", b"HALF.BIN" not in plain(s.buf))
+        ok &= check("P says of one still arriving that it is",
+                    any(b"HALF.BIN" in r and b"arriving" in r for r in plain(s.buf).split(b"\n")))
         c.close()
         end = time.time() + 6
         while (pend / "HALF.BIN").exists() and time.time() < end:
             s.pump(0.2)
         ok &= check("cut off half way, it leaves nothing in staging", not (pend / "HALF.BIN").exists())
+
+        # Exactly 253 files is a whole list: nothing is left out, and it ends
+        # at a prompt (the row before last used to claim there were more).
+        here = sum(1 for p in drop.iterdir() if not p.name.startswith(".") and p.name != "FILES.BBS")
+        for p in many[:253 - here]:
+            p.write_text("z\n")
+        s.buf.clear()
+        s.send(b"l")
+        s.wait_for(b"[More]", 8)
+        s.send(b"c")
+        s.wait_for(b"Files>", 15)
+        s.pump(1.0)
+        full = plain(s.buf)
+        ok &= check("a folder of exactly 253 files lists the last of them",
+                    any(r.strip().startswith(b"253 ") for r in full.split(b"\n")))
+        ok &= check("does not claim there are more", b"More files than" not in full)
+        ok &= check("and ends at the prompt", full.count(b"Files>") == 1 and full.rstrip().endswith(b"Files>"))
 
         for p in many:
             p.write_text("z\n")
@@ -20090,6 +20111,169 @@ def test_files_names_and_staging():
                 p.write_bytes(was)
         leave_files(s)
         s.close()
+    return ok
+
+
+def test_files_uploads_landing():
+    """An upload that is across is kept, and P's numbers stay put (1.3.0).
+
+    A caller who hung up after the board had the whole file, before YMODEM's
+    empty closing block (or after XMODEM's first EOT, which the board NAKs),
+    had the file deleted, and so did one a CONFIG files save cut off. And P
+    left the file still arriving out of its numbers, so when it landed ahead
+    of another every number moved, and R threw away the wrong one unasked."""
+    print("Files: an upload that is across is kept, and P's numbers stay put")
+    card = card_dir()
+    cfg = USERDATA / "system.cfg"
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD or card is None:
+        print("  SKIP  needs the host build, the sysop and a card")
+        return True
+    drop = card / "pub" / "drop"
+    pend = drop / ".pending"
+    pend.mkdir(parents=True, exist_ok=True)
+    cat, ups = drop / "FILES.BBS", pend / "UPLOADS.BBS"
+    kept = {p: (p.read_bytes() if p.exists() else None) for p in (cat, ups, pend / "FILES.BBS")}
+    cfg_was = cfg.read_bytes()
+    was = {p.name for p in pend.iterdir()}
+    had = {p.name for p in drop.iterdir()}
+    data = b"whole file " * 30
+
+    def soon(path, secs=6):
+        end = time.time() + secs
+        while not path.exists() and time.time() < end:
+            time.sleep(0.1)
+        time.sleep(0.4)                       # and for the drop to finish with it
+        return path.exists()
+
+    ok = True
+    s = None
+    try:
+        c = ansi_login("GoneEarly")
+        ok &= check("a caller opens the drop box", enter_area(c, 5, b"[S5]"))
+        ok &= check("a YMODEM upload starts", area_key(c, b"u", "", b"Start your YMODEM send"))
+        ok &= check("and the board has all of it", ymodem_send(c, "YWHOLE.BIN", data, close=False))
+        c.close()
+        time.sleep(1.5)
+        ok &= check("hung up before the closing block, it is still waiting",
+                    soon(pend / "YWHOLE.BIN") and (pend / "YWHOLE.BIN").read_bytes() == data)
+        ok &= check("with who sent it on record",
+                    ups.exists() and b"YWHOLE.BIN\tGoneEarly" in ups.read_bytes())
+
+        c = ansi_login("GoneEarly2")
+        enter_area(c, 5, b"[S5]")
+        area_key(c, b"u", "XWHOLE.BIN", b"Start your XMODEM send")
+        ok &= check("an XMODEM upload runs to its first EOT", xmodem_send(c, data, eots=1))
+        c.close()
+        time.sleep(1.5)
+        ok &= check("hung up there, it is still waiting",
+                    soon(pend / "XWHOLE.BIN") and (pend / "XWHOLE.BIN").read_bytes()[:len(data)] == data)
+
+        # Half of one is still half of one.
+        c = ansi_login("GoneEarly3")
+        enter_area(c, 5, b"[S5]")
+        area_key(c, b"u", "XPART.BIN", b"Start your XMODEM send")
+        body = bytes([SOH, 1, 254]) + b"H" * 128
+        crc = _crc16(b"H" * 128)
+        c.send(body + bytes([crc >> 8, crc & 0xFF]))
+        c.pump(1.0)
+        c.close()
+        time.sleep(1.5)
+        ok &= check("one cut off with no EOT is not kept", not (pend / "XPART.BIN").exists())
+
+        # Somebody who approves uploads has theirs go straight in, as always.
+        s = cfg_sysop("GoneStaff")
+        enter_area(s, 5, b"[S5]")
+        area_key(s, b"u", "", b"Start your YMODEM send")
+        ok &= check("the sysop sends one too", ymodem_send(s, "YSTAFF.BIN", data, close=False))
+        s.close()
+        ok &= check("and hanging up leaves it live, not waiting",
+                    soon(drop / "YSTAFF.BIN") and not (pend / "YSTAFF.BIN").exists())
+        time.sleep(1.0)
+
+        s = cfg_sysop("GoneStaff")
+        s.buf.clear()
+        s.send(b"files 5\r")
+        s.wait_for(b"Files>", 6)
+        drain(s)
+
+        # A name the folder lists ahead of WAIT.BIN, whatever its order is.
+        wait = pend / "WAIT.BIN"
+        wait.write_bytes(b"do not throw me away")
+        ahead = None
+        for i in range(60):
+            cand = pend / ("AHEAD%02d.BIN" % i)
+            cand.write_bytes(b"x")
+            order = os.listdir(pend)
+            cand.unlink()
+            if order.index(cand.name) < order.index("WAIT.BIN"):
+                ahead = cand.name
+                break
+        ok &= check("the folder can list a new file first", ahead is not None)
+        c = ansi_login("Lander")
+        enter_area(c, 5, b"[S5]")
+        area_key(c, b"u", ahead, b"Start your XMODEM send")
+        s.buf.clear()
+        s.send(b"p")
+        s.wait_for(b"Files>", 5)
+        n = number_of(s, b"WAIT.BIN")
+        m = number_of(s, ahead.encode())
+        ok &= check("P numbers the one arriving with the rest", n is not None and m is not None and m < n)
+        if m is not None:
+            ok &= check("A will not take it yet", area_key(s, b"a", str(m), b"still arriving"))
+            ok &= check("nor R", area_key(s, b"r", str(m), b"still arriving"))
+        ok &= check("it lands", xmodem_send(c, data) and c.wait_for(b"Describe it", 8))
+        c.send(b"\r")
+        c.pump(0.5)
+        ok &= check("R by the number P gave asks, and names the same file",
+                    area_key(s, b"r", str(n), b"Reject WAIT.BIN?", 4))
+        s.send(b"\r")
+        s.pump(0.6)
+        ok &= check("Enter there throws nothing away", wait.exists() and (pend / ahead).exists())
+        area_key(s, b"r", str(n), b"Reject WAIT.BIN?", 4)
+        s.send(b"y")
+        s.pump(0.6)
+        ok &= check("Y throws away that one alone", not wait.exists() and (pend / ahead).exists())
+        leave_files(s)
+
+        # A CONFIG files save takes the plugin down under a caller.
+        area_key(c, b"u", "", b"Start your YMODEM send")
+        ok &= check("a last upload is across", ymodem_send(c, "YSAVED.BIN", data, close=False))
+        c.buf.clear()
+        s.buf.clear()
+        s.send(b"config files\r")
+        wait_label(s, b"Area 1", 6)
+        s.send(DOWN * 5 + b"\r")
+        s.wait_for(b"FILE AREA 2", 6)
+        s.pump(0.4)
+        s.send(DOWN + b"\x08" * 16 + b"Emptier Area")
+        s.pump(0.4)
+        s.buf.clear()
+        s.send(F1)
+        ok &= check("CONFIG files is saved", s.wait_for(b"Saved and live", 8))
+        c.pump(1.5)
+        ok &= check("the far end is told to stop first", bytes([CAN, CAN]) in bytes(c.buf))
+        ok &= check("and the file that was across is kept",
+                    (pend / "YSAVED.BIN").exists() and (pend / "YSAVED.BIN").read_bytes() == data)
+        s.send(b"\x1b")
+        s.pump(0.6)
+        c.close()
+    finally:
+        if s is not None:
+            if cfg.read_bytes() != cfg_was:
+                cfg.write_bytes(cfg_was)
+                cfg_reload(s)                 # Area 2 has its own name again
+            s.close()
+            time.sleep(1.0)
+        for d, names in ((pend, was), (drop, had)):
+            for p in d.iterdir():
+                if p.name not in names and p.is_file():
+                    p.unlink()
+        for p, b4 in kept.items():
+            if b4 is None:
+                if p.exists():
+                    p.unlink()
+            else:
+                p.write_bytes(b4)
     return ok
 
 
@@ -21260,7 +21444,7 @@ def xmodem_receive(s, timeout=25.0):
     return bytes(got)
 
 
-def xmodem_send(s, data, timeout=25.0):
+def xmodem_send(s, data, timeout=25.0, eots=2):
     """Send a file to the board. Waits for its 'C' or NAK first."""
     _note_options(bytes(s.buf))
     end = time.time() + timeout
@@ -21310,6 +21494,8 @@ def xmodem_send(s, data, timeout=25.0):
     s.buf.clear()
     s.send(bytes([EOT]))
     s.pump(0.5)
+    if eots < 2:
+        return True
     s.send(bytes([EOT]))                        # the engine NAKs the first
     s.pump(0.5)
     return True
@@ -21597,8 +21783,11 @@ def ymodem_receive(s, timeout=25.0):
 _seen = bytearray()
 
 
-def ymodem_send(s, fname, data, timeout=25.0):
-    """Send one file by YMODEM, header block and closing block included."""
+def ymodem_send(s, fname, data, timeout=25.0, close=True):
+    """Send one file by YMODEM, header block and closing block included.
+
+    close=False stops once the board has ACKed the file's EOT and asked for
+    the next one, which is where a caller who hangs up leaves it."""
     _note_options(bytes(s.buf))
     def wait_for_byte(want, secs=8.0):
         stop = time.time() + secs
@@ -21648,6 +21837,8 @@ def ymodem_send(s, fname, data, timeout=25.0):
     wait_for_byte({ACK}, 4)
     if wait_for_byte({CRCREQ}, 6) != CRCREQ:
         return True                       # some senders stop here; not fatal
+    if not close:
+        return True
     s.buf.clear()
     s.send(_escape(block(0, bytes(128))))  # empty header closes the batch
     wait_for_byte({ACK}, 4)
@@ -26479,7 +26670,7 @@ ORDER_NAMES = [
     "test_lag_login_calls", "test_lag_logoff_calls", "test_lag_last_calls", "test_lag_announce_calls",
     "test_lag_backup_get",
     "test_mail_in_place", "test_config_one_pass", "test_lag_config_save", "test_space_kept", "test_uploads_pending_bbs",
-    "test_files_names_and_staging",
+    "test_files_names_and_staging", "test_files_uploads_landing",
     "test_camera_one_at_a_time",
     # Destructive, and therefore last whatever else is running. The published
     # default's restore test puts the board back as it found it, and on a
