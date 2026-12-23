@@ -2520,6 +2520,13 @@ this tree.
     - Measure a full form redraw whenever an escape gets longer: painting the
       background cost 3 bytes a colour and took a 16-row form past
       `BBS_RX_ROOM`, which `Term::compact` brought back under.
+  - **The build pass (4056dde, all 23 envs, no warnings).** CHANGELOG has the
+    table. The floor is the ESP32-CAM: **1,848 bytes of static DRAM free**,
+    and its image is 92% of the 1.5 MB slot (119,744 left). The Freenove, which
+    does carry packet radio, has 3,016. The next core change that costs either
+    a few hundred bytes needs somewhere to take them from first.
+    It took five hours, not 45 minutes: the harness was running beside the
+    start of it, and each env rebuilds the whole IDF.
   - **Open, and Rob's: the board does nothing at all without a network.**
     `bbsTask` waits for Wi-Fi or Ethernet before `Bbs::begin`, so a TNC or a
     terminal on a serial line is dead on a board with no router in range,

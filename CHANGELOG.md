@@ -53,6 +53,22 @@ What changed as they came together:
 - `littlefs` and `mdns` are pinned to the exact versions 1.2.2 shipped with. A
   range had let every fresh checkout take whatever was newest.
 
+All 23 environments build with no warnings. Static DRAM free, read off the
+ELF, and the release image:
+
+| Board | Free (1.2.2) | Free now | Image |
+|---|---|---|---|
+| ESP32 WROOM | 14,640 | 13,952 | 1,342,048 |
+| Freenove WROVER CAM | 3,696 | 3,016 | 1,418,608 |
+| AI-Thinker ESP32-CAM (no packet radio) | 2,224 | 1,848 | 1,453,120 |
+| Waveshare S3 LCD-1.47 | not read | 77,040 | 1,572,832 |
+| Waveshare 4.3B | not read | 74,200 | 1,589,680 |
+| Waveshare Touch-LCD-2 | not read | 63,408 | 1,662,384 |
+| Waveshare S3-ETH | not read | 73,472 | 1,590,496 |
+| Makerfabs v1.0 | not read | 77,296 | 1,584,400 |
+| Makerfabs v2.0 | not read | 72,048 | 1,596,208 |
+| Guition 4848S040 | not read | 69,992 | 1,614,064 |
+
 ## 1.3.0-ham, unreleased
 
 Packet radio, lane B of 1.3.0: the board runs AX.25 itself over an RS-232
