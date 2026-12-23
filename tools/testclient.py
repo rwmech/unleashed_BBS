@@ -17414,6 +17414,120 @@ def test_announce_reliable():
     return ok
 
 
+def test_announce_answers():
+    """What a directory's answers leave behind (1.3.0).
+
+    A board whose DNS comes back posts in the very next round: it used to
+    give that round up on the lookup it had already failed, and wait out one
+    more back-off. And a 429, which carries no listing state, leaves the
+    state the last answer gave: clearing it made one post sent too soon read
+    as a listing lost, on ANNOUNCE and on a display's tower."""
+    print("Directory: a name that comes back, and a 429")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    port, dport = PORT + 4548, PORT + 4549
+    d = NudgeDirectory(dport)
+    tmp = copy_data()
+    cfg = tmp / "data" / "user" / "system.cfg"
+    cfg.write_text(cfg_with(cfg.read_text(), {
+        ("plugin:announce", "servers"): f"http://localhost:{dport}/announce",
+        ("plugin:announce", "interval"): "60",
+        ("plugin:announce", "nudge_seconds"): "0",
+        ("plugin:announce", "interval_ms_test"): "6000",
+        ("plugin:announce", "token"): DIRECTORY_TOKEN}))
+    (tmp / "data" / "hostio.txt").write_text("0 0 nodns\n")
+    proc = start_copy(tmp, (str(port),), {})
+    ok = True
+    s = None
+    lost = "announce: localhost: cannot find localhost"
+    try:
+        copy_log(tmp, lost, 15)
+        hostio_clear(tmp / "data")
+        had = copy_text(tmp).count(lost)
+        first = d.wait_post(0, 25)
+        ok &= check("posting starts once the name resolves", first is not None)
+        ok &= check(f"in the next round, not the one after ({had} given up before, "
+                    f"{copy_text(tmp).count(lost)} in all)",
+                    had == 1 and copy_text(tmp).count(lost) == 1)
+
+        s, on = copy_sysop("AnnAns", port)
+        ok &= check("elevated", on)
+        d.refuse = 1
+        t = time.time()
+        ok &= check("a post is refused with 429", d.wait_post(t, 20, status=429) is not None)
+        # The board has read it, not only been sent it.
+        copy_log(tmp, "announce: localhost: too often", 6)
+        s.buf.clear()
+        s.send(b"announce\r")
+        s.wait_for(b"Last sent", 8)
+        s.pump(0.5)
+        text = plain(s.buf).decode(errors="replace")
+        ok &= check("ANNOUNCE says the post was too soon", "too often" in text)
+        ok &= check("and still says the board is online",
+                    re.search(r"^online", text, re.M) is not None)
+    finally:
+        if s:
+            s.close()
+        stop_copy(proc, tmp)
+        d.close()
+    return check("what an answer leaves behind", ok)
+
+
+def test_busy_words_arrive():
+    """A caller past the last line is told BUSY, and hung up on, not reset
+    (1.3.0).
+
+    A terminal that speaks first (PuTTY sends its telnet options at once) had
+    its bytes sitting unread when the board closed, and closing on unread
+    input is a reset, which can take the words with it. The board is stopped
+    while the caller connects and speaks, so the bytes are always there first."""
+    print("Busy: the words arrive whole")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    import signal as _sig
+    port = PORT + 4552
+    tmp = copy_data()
+    proc = start_copy(tmp, (str(port),), {})
+    held = []
+    ok = True
+    try:
+        copy_log(tmp, f"listening on {port},", 10)
+        pid = board_pid(tmp)
+        for _ in range(config_num("BBS_MAX_NODES", 10) + 1):   # every line, and the busy one
+            held.append(socket.create_connection(("127.0.0.1", port), 5))
+            time.sleep(0.1)
+        os.kill(pid, _sig.SIGSTOP)
+        try:
+            c = socket.create_connection(("127.0.0.1", port), 5)
+            held.append(c)
+            c.sendall(b"\xff\xfb\x1f\xff\xfb\x20\xff\xfb\x18")
+            time.sleep(0.2)
+        finally:
+            os.kill(pid, _sig.SIGCONT)
+        c.settimeout(5)
+        got, end = b"", "nothing"
+        try:
+            while True:
+                more = c.recv(256)
+                if not more:
+                    end = "hung up"
+                    break
+                got += more
+        except ConnectionResetError:
+            end = "reset"
+        except socket.timeout:
+            end = "left waiting"
+        ok &= check("BUSY is said", b"BUSY" in got)
+        ok &= check(f"and the call ends cleanly ({end})", end == "hung up")
+    finally:
+        for h in held:
+            h.close()
+        stop_copy(proc, tmp)
+    return check("BUSY arrives", ok)
+
+
 # ---------------------------------------------------------------------------
 # 1.1.2: the lag work. Rule no. 1 says nothing a feature does may stall the
 # callers who are not using it, and 1.1.1's audit found paths that held the
@@ -24466,7 +24580,7 @@ ORDER_NAMES = [
     "test_user_admin", "test_guest",
     "test_privacy", "test_plugins", "test_about", "test_announce", "test_announce_closed",
     "test_announce_join_prompt", "test_announce_join_in_flight", "test_announce_join_refused",
-    "test_announce_reliable", "test_sockets_failure_paths",
+    "test_announce_reliable", "test_announce_answers", "test_busy_words_arrive", "test_sockets_failure_paths",
     "test_announce_badges", "test_announce_directory",
     "test_chat", "test_room_commands", "test_room_new_commands", "test_room_private", "test_room_quit_logoff",
     "test_room_time_staff_only", "test_time_warn_in_plugins", "test_bell", "test_codes_in_messages", "test_fx_codes", "test_room_narrow_effects",

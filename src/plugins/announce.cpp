@@ -901,8 +901,17 @@ void lookupTick() {
 // askLookup: every server's name, before a round. lwIP answers from its own
 // cache while the record's TTL runs, so this asks the network only when the
 // record says to, and the round goes on the last address meanwhile.
+//
+// The last lookup's failure goes with the asking (1.3.0). Left standing, a
+// round that had just asked again gave up at once on the old answer, so a
+// board whose DNS had come back spent one more whole back-off, up to the
+// interval, before its first post. startPost waits for the new answer, for
+// kTimeoutMs at most.
 void askLookup() {
-    for (uint8_t i = 0; i < g_count; ++i) g_servers[i].lookup = true;
+    for (uint8_t i = 0; i < g_count; ++i) {
+        g_servers[i].lookup       = true;
+        g_servers[i].lookupFailed = false;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1161,14 +1170,22 @@ void service(uint32_t now) {
             return;
         }
 
+        // Headers only: what came of the body in the same read is not searched
+        // for them, or a page that quotes a header would be taken at its word.
+        *strstr(g_io, "\r\n\r\n") = '\0';
+
         const char* reply = g_io;
         int code = 0;                              // "HTTP/1.1 200 OK"
         if (!strncmp(reply, "HTTP/1.", 7) && g_replyLen > 12) code = atoi(reply + 9);
 
-        header(reply, "X-Seen-Address:", g_seenIp, sizeof(g_seenIp));
-        header(reply, "X-Listing-State:", g_state, sizeof(g_state));
-
-        char field[24];
+        // Kept when a reply does not say (1.3.0): a 429 carries no listing
+        // state, and clearing it made one post sent too soon read as a board
+        // that had lost its listing, red tower and all, until the next one.
+        char field[46];
+        if (header(reply, "X-Seen-Address:", field, sizeof(field)))
+            snprintf(g_seenIp, sizeof(g_seenIp), "%.45s", field);
+        if (header(reply, "X-Listing-State:", field, sizeof(g_state)))
+            snprintf(g_state, sizeof(g_state), "%.15s", field);
         if (header(reply, "X-Listing-Public-In:", field, sizeof(field)))
             g_publicIn = static_cast<uint32_t>(strtoul(field, nullptr, 10));
 
@@ -1268,7 +1285,14 @@ void tick(uint32_t now) {
     // temporarily closed. Held, a long close let the listing go stale and
     // start its wait over. The published default above is never listed,
     // closed or not.
-    if (syscfg::get().sysopDefault) return;
+    if (syscfg::get().sysopDefault) {
+        // What is due stays due (1.3.0): these are read as signed distances,
+        // and one left standing through 24.8 days of being held would read
+        // as still to come for the next 24.8.
+        if (g_nextRun && static_cast<int32_t>(now - g_nextRun) >= 0) g_nextRun = now ? now : 1;
+        if (g_want && static_cast<int32_t>(now - g_wantAt) >= 0) g_wantAt = now;
+        return;
+    }
     if (g_at < g_count) { startPost(now); return; }          // more directories to do
     if (g_inRound) roundDone(now);
     if (!g_count) return;

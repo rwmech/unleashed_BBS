@@ -804,6 +804,23 @@ void Bbs::showApproval(Session& s) {
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
+// sayAndClose: a few words to a caller the board is not taking, and hang up.
+//
+// The sending side is shut so the words go ahead of the FIN, and what the
+// caller has already sent (PuTTY opens with its telnet options) is read off
+// first: closing on unread input is a reset, and a terminal that gets one may
+// throw away the words with it (1.3.0; the SSH port has always done this).
+// Never waits: what has not arrived yet is not waited for.
+// ---------------------------------------------------------------------------
+static void sayAndClose(int fd, const char* what, size_t len) {
+    send(fd, what, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+    shutdown(fd, SHUT_WR);
+    char sink[128];
+    for (int k = 0; k < 8 && recv(fd, sink, sizeof(sink), MSG_DONTWAIT) > 0; ++k) {}
+    close(fd);
+}
+
+// ---------------------------------------------------------------------------
 // acceptAll: banned IPs dropped, free node, else the busy line, else BUSY
 // ---------------------------------------------------------------------------
 void Bbs::acceptAll(uint32_t now) {
@@ -832,8 +849,7 @@ void Bbs::acceptAll(uint32_t now) {
             static const char kDown[] =
                 "\r\nThis board has been shut down by the sysop.\r\n"
                 "It needs restarting before it can take calls again.\r\n";
-            send(fd, kDown, sizeof(kDown) - 1, MSG_DONTWAIT | MSG_NOSIGNAL);
-            close(fd);
+            sayAndClose(fd, kDown, sizeof(kDown) - 1);
             plat::log("bbs: SHUTDOWN, refused %s", ip);
             continue;
         }
@@ -875,8 +891,7 @@ void Bbs::acceptAll(uint32_t now) {
             openSession(busy_, fd, ip, ipAddr, Role::Busy, now);
             continue;
         }
-        send(fd, kBusyMsg, sizeof(kBusyMsg) - 1, MSG_DONTWAIT | MSG_NOSIGNAL);
-        close(fd);
+        sayAndClose(fd, kBusyMsg, sizeof(kBusyMsg) - 1);
 #if BBS_HAS_SSH
         plat::log(busy_.st == SState::Free ? "bbs: BUSY  %s (the busy line held back: socket budget)"
                                            : "bbs: BUSY  %s (overflow, dropped)", ip);
