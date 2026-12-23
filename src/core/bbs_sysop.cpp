@@ -2896,9 +2896,14 @@ void Bbs::configRelease(const Session& s) {
 }
 
 // ---------------------------------------------------------------------------
-// configPages: what CONFIG on its own shows
+// rowConfig: what CONFIG on its own shows, a row at a time (ListKind::Config).
+//
+// A paged list since 1.3.0. It was printed in one go, and at 40 columns the
+// core pages, sixteen plugins, the key and the footer are more rows than a
+// C64 or a 24 row terminal has, so the title and the first pages had gone
+// off the top before anybody could read them.
 // ---------------------------------------------------------------------------
-void Bbs::configPages(Session& s) {
+bool Bbs::rowConfig(Session& s) {
     char buf[64], fit[64];
     // What is left of a cell after the name column, cut at a word so a
     // narrow cell gets a shorter line rather than a wrapped one. The
@@ -2962,43 +2967,42 @@ void Bbs::configPages(Session& s) {
         snprintf(what, sizeof(what), "plugin: %.24s", plugins::at(i)->info.title);
         rowSeg(s, Color::Grey, clip(what, w - (col - at)), col);
     };
-    rowTitle(s, "Settings", "CONFIG page");
     // Two columns from 80 (1.3.0, the themes spec's section 7): the core
     // pages down the left and the plugins down the right, each cell 40 wide,
     // so the whole list is one screen on a WROOM with every plugin compiled
     // in. It was 26 rows, past a 24 row terminal, once the theme page joined.
     // At 40 it stays one column, as it always was.
-    const uint8_t w = rowWidth(s);
-    if (w >= 79) {
-        const uint8_t rows = nCore > nPlug ? nCore : nPlug;
-        char pad[41];
-        for (uint8_t r = 0; r < rows; ++r) {
-            uint8_t col = 0;
-            if (r < nCore) core(r, col, 39);
-            if (r < nPlug) {
-                const uint8_t n = col < 40 ? static_cast<uint8_t>(40 - col) : 0;
-                memset(pad, ' ', n);
-                pad[n] = '\0';
-                if (n) rowSeg(s, Color::Grey, pad, col);
-                plugin(plug[r], col, w - 40);
-            }
+    const uint8_t w    = rowWidth(s);
+    const bool    two  = w >= 79;
+    const uint8_t rows = !two ? static_cast<uint8_t>(nCore + nPlug) : nCore > nPlug ? nCore : nPlug;
+    uint8_t row = s.listIdx++;
+    if (!row) { rowTitle(s, "Settings", "CONFIG page"); return true; }
+    --row;
+    if (row < rows) {
+        uint8_t col = 0;
+        if (!two) {
+            if (row < nCore) core(row, col, w);
+            else             plugin(plug[row - nCore], col, w);
             rowEnd(s, col);
+            return true;
         }
-    } else {
-        for (uint8_t i = 0; i < nCore; ++i) {
-            uint8_t col = 0;
-            core(i, col, w);
-            rowEnd(s, col);
+        if (row < nCore) core(row, col, 39);
+        if (row < nPlug) {
+            char pad[41];
+            const uint8_t n = col < 40 ? static_cast<uint8_t>(40 - col) : 0;
+            memset(pad, ' ', n);
+            pad[n] = '\0';
+            if (n) rowSeg(s, Color::Grey, pad, col);
+            plugin(plug[row], col, w - 40);
         }
-        for (uint8_t k = 0; k < nPlug; ++k) {
-            uint8_t col = 0;
-            plugin(plug[k], col, w);
-            rowEnd(s, col);
-        }
+        rowEnd(s, col);
+        return true;
     }
+    row = static_cast<uint8_t>(row - rows);
     // At 40 the list is one column and every row counts on a 25 row C64:
     // the key and the footer say where it ends (spec section 7).
-    if (w >= 79) rowRule(s);
+    if (!two)      ++row;
+    else if (!row) { rowRule(s); return true; }
     // Only when there is something to explain: a board with everything
     // running should not carry a key to marks nobody can see.
     bool anyOff = false, anyStuck = false;
@@ -3006,7 +3010,8 @@ void Bbs::configPages(Session& s) {
         if (plugins::running(i)) continue;
         if (plugins::enabled(i)) anyStuck = true; else anyOff = true;
     }
-    if (anyOff || anyStuck) {
+    if (!anyOff && !anyStuck) ++row;                 // no key: straight to the footer
+    if (row == 1) {
         // Each form has a short one for a narrow terminal. The long pair
         // together is 51 characters, which wraps on a C64 and leaves the
         // tail of the key sitting under the list on its own line: the one
@@ -3017,7 +3022,6 @@ void Bbs::configPages(Session& s) {
         // the page, so a 40 column sysop keeps the longer wording wherever
         // it fits: the pair is 51 and needs the short form, but "! on, but
         // this board cannot run it" is 34 and does not.
-        const uint8_t w = rowWidth(s);
         const char* key = anyOff && anyStuck
                               ? (w >= 51 ? "- switched off   ! on, but this board cannot run it"
                                          : "- off   ! cannot run here")
@@ -3025,9 +3029,16 @@ void Bbs::configPages(Session& s) {
                                  : (w >= 34 ? "! on, but this board cannot run it"
                                             : "! on, cannot run here");
         rowText(s, Color::DarkGrey, key);
+        return true;
     }
-    rowText(s, Color::DarkGrey, "F1 saves a page, left arrow leaves it");
-    prompt(s);
+    if (row == 2) {
+        rowText(s, Color::DarkGrey, "F1 saves a page, left arrow leaves it");
+        // The last row: a page that ends exactly here goes to the prompt,
+        // not to a [More] with nothing after it.
+        s.nonstop = true;
+        return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -3189,7 +3200,7 @@ void Bbs::cmdPortmap(Session& s, const char* arg) {
 void Bbs::cmdConfig(Session& s, const char* arg, uint32_t now, uint8_t focus) {
     char buf[80];
     while (*arg == ' ') ++arg;
-    if (!*arg) { configPages(s); return; }
+    if (!*arg) { startList(s, ListKind::Config); return; }
 
     if (claims::held(claims::Res::Config) && !claims::holds(claims::Res::Config, s.id)) {
         snprintf(buf, sizeof(buf), "%.20s is editing the settings.",

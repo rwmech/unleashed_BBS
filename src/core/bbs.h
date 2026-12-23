@@ -138,7 +138,7 @@ enum class Role : uint8_t {
 // PLUGINS command and is unrelated; the names are close because the two
 // things are not.
 enum class ListKind : uint8_t { None, Help, Who, Last, Nodes, Bans, Dash, Users, Plugins,
-                                Sys, Calls, PlugRows, Screens, Hardware };
+                                Sys, Calls, PlugRows, Screens, Hardware, Config };
 enum class MoreFrom : uint8_t { List, Screen };
 // ConfigArea is a CONFIG page opened from a button on another CONFIG page:
 // one level of nesting, which is what a row standing for several values
@@ -1156,7 +1156,7 @@ private:
     void cmdPortmap(Session& s, const char* arg);
     void cmdConfig(Session& s, const char* arg, uint32_t now, uint8_t focus = 0);
     void configClosedRow(Session& s, uint32_t now);  // CONFIG board on "Stop taking calls"
-    void configPages(Session& s);
+    bool rowConfig(Session& s);          // CONFIG on its own: the page list
     bool configSave(Session& s, char* err, size_t errLen);
     void configRelease(const Session& s);
     // The page stack. A row whose value is several values packed with bars
