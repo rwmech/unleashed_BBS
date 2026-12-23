@@ -191,8 +191,10 @@ int main() {
     theme::set(4, none);
     check("Hot Dog Stand: body is bright yellow on red", ansi(Color::Body) == "\x1b[0;33;1;41m");
     check("Hot Dog Stand: risk is a black box with yellow text", ansi(Color::Risk) == "\x1b[0;33;1;40m");
-    check("Hot Dog Stand: a literal red is still red, on the red screen",
-          ansi(Color::Red, true) == "\x1b[0;31;41m");
+    // It was 31 on 41, the same colour twice: a caller's @RED@ words were
+    // there and nobody could read them (1.3.0).
+    check("Hot Dog Stand: a literal red is a red that shows on the red screen",
+          ansi(Color::Red, true) == "\x1b[0;31;1;41m");
     // Found by the code review: Hot Dog's risk is a bar on ANSI only, and an
     // erase under a bar must not paint the bar's black across the red screen.
     check("Hot Dog Stand on PETSCII: risk is plain light red, no reverse",
@@ -215,6 +217,14 @@ int main() {
         t.eraseBack(s, 3);
         check("Hot Dog Stand: a rub-out under risk likewise",
               s.out == "\x1b[3D\x1b[0;33;1;41m\x1b[K\x1b[0;33;1;40m");
+        s.out.clear();
+        t.eraseBack(s, 1);
+        check("Hot Dog Stand: and so is a rub-out of one character",
+              s.out == "\x1b[0;33;1;41m\b \b\x1b[0;33;1;40m");
+        t.color(s, Color::Body);
+        s.out.clear();
+        t.eraseBack(s, 1);
+        check("with no bar it is the three bytes it always was", s.out == "\b \b");
     }
     theme::set(0, none);
     {
@@ -333,6 +343,21 @@ int main() {
     g0 = theme::generation();
     theme::set(theme::kCustom, picks);
     check("setting the same theme again does not move the generation", theme::generation() == g0);
+
+    // Every role one colour, black: the page that would put it right has to
+    // be readable, so ink on its own background is never sent.
+    {
+        uint8_t black[theme::kPicks];
+        for (uint8_t r = 0; r < theme::kRoles; ++r) theme::setPick(black, r, 0);
+        theme::set(theme::kCustom, black);
+        bool seen = true;
+        for (uint8_t r = 0; r < theme::kRoles; ++r) {
+            const std::string e = ansi(static_cast<Color>(16 + r));
+            if (e.find("30;40") != std::string::npos) seen = false;
+        }
+        check("Custom, all black: no role is black on black", seen);
+        theme::set(theme::kCustom, picks);
+    }
 
     // --- Scoped (the preview) --------------------------------------------
     theme::set(0, none);
