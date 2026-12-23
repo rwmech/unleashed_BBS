@@ -870,6 +870,11 @@ bool serialOpen(uint8_t port, int rxPin, int txPin, uint32_t baud, uint8_t bits,
         uart_driver_delete(u);
         return false;
     }
+    // The driver hands bytes over once the line has been quiet for ten
+    // characters, a third of a second at 300 baud: every key answered that
+    // late, and somebody typing arriving as one burst (the caller line tells
+    // a modem's words from a person's by their speed). Two characters.
+    uart_set_rx_timeout(u, 2);
     g_serialOpen[port] = true;
     g_framing[port]    = 0;
     g_flowPin[port][0] = static_cast<int8_t>(flow ? rtsPin : -1);

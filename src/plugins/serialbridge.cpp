@@ -115,6 +115,7 @@ bool     g_rxWant  = false;              // what it should have been told (keysO
 bool     g_spent   = false;              // this carrier has had its call: a key or a new one answers
 uint8_t  g_dcdN    = 0;                  // carrier polls in a row against the state the line is in
 uint8_t  g_ncAt    = 0;                  // how much of kNoCarrier the modem has just said
+uint32_t g_ncFrom  = 0;                  // and when its line feed came
 // The control pin stop() left as it was for a call still on: released when
 // that call ends (lineEnded) or by a start() that does not carry it on.
 int      g_relPin  = -1;
@@ -430,10 +431,18 @@ bool modemTalk(const char* t) {
     return false;
 }
 
-// The far end went, in a modem's words, for a line with no carrier pin. The
-// line feed ahead of it is what a caller's Enter does not send, so typing
-// the words (a room full of old hands will) ends nobody's call.
-constexpr char kNoCarrier[] = "\nNO CARRIER\r";
+// The far end went, in a modem's words, for a line with no carrier pin. Only
+// at line speed from its line feed: a modem says it in one burst, and a room
+// full of old hands will type it, on terminals whose Enter sends CR LF too.
+//
+// Not looked for with line_local = yes, the sysop's word that a terminal is
+// wired here, where a pasted one is somebody's text. Auto is not that word:
+// it calls every idle hang-up local, and a modem with no pins wired is an
+// idle hang-up too, the one line with nothing else to tell it the caller
+// has gone. So a paste of that exact line on an auto line still ends a call.
+constexpr char     kNoCarrier[] = "\nNO CARRIER\r";
+constexpr uint32_t kNcSlackMs   = 150;   // for the tick and the UART's own wait
+uint32_t ncBurstMs() { return (sizeof(kNoCarrier) - 1) * 10000u / (g_baud ? g_baud : 300u) + kNcSlackMs; }
 
 // hold: the line rests before it answers again, so the keys of a caller who
 // is still typing at a goodbye do not start the next call, and a modem told
@@ -490,12 +499,13 @@ void drain(Session* s, uint32_t now) {
                 g_xoff = false;
                 continue;
             }
-            if (!raw && g_hang != HANG_DCD) {
+            if (!raw && g_hang != HANG_DCD && g_localSet != 1) {
                 g_ncAt = static_cast<uint8_t>(b == static_cast<uint8_t>(kNoCarrier[g_ncAt]) ? g_ncAt + 1
                                               : b == '\n' ? 1 : 0);
+                if (g_ncAt == 1) g_ncFrom = now;
                 if (!kNoCarrier[g_ncAt]) {
                     g_ncAt = 0;
-                    if (!g_line.drop) g_line.drop = "carrier lost";
+                    if (!g_line.drop && plat::since(now, g_ncFrom) <= ncBurstMs()) g_line.drop = "carrier lost";
                 }
             }
             if (!g_in || g_inLen >= kInRing) { ++g_inLost; continue; }
@@ -792,8 +802,11 @@ bool start(Bbs& bbs) {
 void stop() {
     g_operator = nullptr;
     if (g_mode == MODE_CALLER) {
-        if (g_running) keysOff(false);             // nobody would be left to say it
-        g_rxOff = g_rxWant = false;
+        // The terminal's keys let go. With the UART's buffer full it is only
+        // owed: a call kept through a restart sends it before its next output
+        // (lineWrite), so what the terminal was told has to be remembered.
+        if (g_running) keysOff(false);
+        if (!g_line.open()) g_rxOff = g_rxWant = false;
         // A call on the line ends at the core's next pass, unless start()
         // takes that back first (a restart with the line still on).
         if (g_line.open() && !g_line.drop) g_line.drop = "the serial line was switched off";
