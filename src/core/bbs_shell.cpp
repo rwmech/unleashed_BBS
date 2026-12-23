@@ -3749,8 +3749,13 @@ Access Bbs::staffPassword(Session& s, const char* pw, uint32_t now, bool* banned
         lv = Access::None;
     }
     if (lv != Access::None) {
-        bans_.clear(s.ipAddr);
-        if (s.line) s.line->staffFails = 0;
+        // Only the sysop's own password forgives the wrong ones before it
+        // (1.3.0). A co-sysop's did too, so a co-sysop could guess at the
+        // sysop's for ever: two wrong, their own, two more.
+        if (lv == Access::Sysop) {
+            bans_.clear(s.ipAddr);
+            if (s.line) s.line->staffFails = 0;
+        }
         return lv;
     }
     if (!count) {                                    // typed ahead: said, not counted

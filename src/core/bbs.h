@@ -1117,7 +1117,8 @@ private:
     // staffPassword: the one check a typed staff password meets, at BYE and
     // at the sysop account's login question (1.1.0). The level it buys, with
     // the published default honoured from the board's own network only; a
-    // right one clears the address's ban count. Access::None for a wrong
+    // sysop's clears the address's ban count (a co-sysop's does not, 1.3.0,
+    // or they could guess at the sysop's for ever). Access::None for a wrong
     // one, which is logged and counted toward the address's ban, and
     // *banned says whether that count just banned it. count false (1.2.1):
     // a line typed ahead of the login's question, checked by the same rules

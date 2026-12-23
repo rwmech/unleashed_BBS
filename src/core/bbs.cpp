@@ -1414,6 +1414,11 @@ void Bbs::serviceSession(Session& s, uint32_t now) {
         case SState::BusyWait:
             if (s.scr.active()) {
                 s.scr.pump(t, tl, vars);
+                // A far end that has stopped reading never lets the sign end,
+                // and nothing else here is timed: it held the busy line, the
+                // sysop's way in on a full board, for as long as it liked
+                // (1.3.0).
+                if (plat::since(now, s.connectedAt) >= BBS_FORM_TIMEOUT_MS) hangup(s, "IDLE TIMEOUT", now);
                 break;
             }
             if (s.countdown == 0xFF) {                     // screen done: start counting
@@ -2284,6 +2289,13 @@ void Bbs::passwordVerdict(Session& s, bool ok, uint32_t now) {
     // Closed while this caller typed (1.1.0): the handle was let through
     // before, and the account is asked again now, before anything is said.
     if (ok && closedTo(s) && !closedAdmits(s.edit.id)) { closedRefuse(s, now); return; }
+    // Locked while this one waited its turn (1.3.0): ten nodes can have a
+    // guess each in the queue when the fifth wrong one locks the handle, and
+    // the rest are not answered, right or wrong, or the limit is fifteen.
+    if (logins_.locked(s.user, now)) {
+        hangup(s, "Too many wrong passwords. Try again later.", now);
+        return;
+    }
     if (ok) {
         logins_.clear(s.user);
         t.color(tl, Color::LightGreen);

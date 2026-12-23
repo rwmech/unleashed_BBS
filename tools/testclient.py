@@ -4290,6 +4290,52 @@ def test_ban():
 
 
 
+def test_cosysop_keeps_strikes():
+    """A co-sysop's own password does not forgive wrong ones before it (1.3.0).
+
+    Any right staff password cleared the address's count, so somebody holding
+    a co-sysop's could guess at the sysop's for ever: two wrong, their own,
+    two more. On a copy, because the point is to be banned. On 1.2.2 the
+    third wrong one is the first of a new count and the next call gets in."""
+    print("Bans: a co-sysop's password does not clear the count")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    port = PORT + 4640
+    proc, tmp = restart_copy((str(port),))
+    ok = True
+    try:
+        copy_log(tmp, "listening on", 10)
+
+        def bye(word):
+            c = ansi_login("Strikes", port=port)
+            c.buf.clear()
+            c.send(b"bye " + word + b"\r")
+            return c
+        for _ in range(2):
+            c = bye(b"notit")
+            ok &= check("a wrong staff password is a logoff", c.wait_closed(25))
+            c.close()
+        c = bye(b"testco2")
+        ok &= check("a co-sysop's own is taken", c.wait_for(b"o-sysop", 6) or c.wait_for(b"o-SysOp", 1))
+        c.send(b"g\r")
+        c.pump(0.5)
+        c.send(b"y")
+        c.wait_closed(20)
+        c.close()
+        c = bye(b"notit")
+        c.wait_closed(25)
+        c.close()
+        c = Caller(ansi=True, port=port)
+        ok &= check("the third wrong one bans the address all the same",
+                    c.wait_closed(4) and b"DETECTING" not in c.buf)
+        c.close()
+    finally:
+        proc.kill()
+        proc.wait(5)
+    return ok
+
+
 def test_menus():
     """HELP is a set of menus now: most used first, areas behind ? <name>."""
     print("Help menus")
@@ -26091,6 +26137,7 @@ ORDER_NAMES = [
     "test_serial_line_locked_question",
     "test_serial_line_pause_room", "test_serial_line_refused_once", "test_serial_set_until_start",
     "test_motd", "test_idle_login", "test_busy",
+    "test_cosysop_keeps_strikes",
     "test_screens", "test_exit_screen", "test_welcome_connecting", "test_paced_chatin",
     "test_seeded_screens_follow",
     "test_refresh_and_ctrl_l",

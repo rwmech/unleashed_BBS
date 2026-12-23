@@ -946,6 +946,18 @@ bool ZipImport::roomCheck(char* err, size_t errLen, bool fresh) {
     return false;
 }
 
+// readName: a central directory name, which its header may call anything up
+// to 65,535 bytes long. What does not fit is stepped over, and what is left
+// is no name the board takes, so the entry is refused like any other. It was
+// read whole into 256 bytes of static RAM until 1.3.0, before the sysop had
+// been asked anything.
+static bool readName(FILE* f, uint16_t nlen, char* out, size_t cap) {
+    const size_t take = nlen < cap ? nlen : cap - 1;
+    if (fread(out, 1, take, f) != take) return false;
+    out[take] = '\0';
+    return take == nlen || fseek(f, static_cast<long>(nlen - take), SEEK_CUR) == 0;
+}
+
 // ---------------------------------------------------------------------------
 // open: find the end record, read the central directory twice (common
 // folder prefix, then classification)
@@ -1011,7 +1023,7 @@ bool ZipImport::open(const char* zipPath, char* err, size_t errLen, Mode mode,
     cdOffset_ = get32(e + 16);
     if (get16(e + 4) || get16(e + 6) || get16(e + 8) != total) { snprintf(err, errLen, "multi-part zips are not supported"); return false; }
     if (total > kMaxEntries) { snprintf(err, errLen, "too many entries (%u)", total); return false; }
-    if (static_cast<long>(cdOffset_) + static_cast<long>(cdSize) > eocd) { snprintf(err, errLen, "corrupt central directory"); return false; }
+    if (static_cast<uint64_t>(cdOffset_) + cdSize > static_cast<uint64_t>(eocd)) { snprintf(err, errLen, "corrupt central directory"); return false; }
 
     static char raw[256];
     static char norm[256];
@@ -1025,8 +1037,7 @@ bool ZipImport::open(const char* zipPath, char* err, size_t errLen, Mode mode,
     for (uint16_t i = 0; i < total; ++i) {
         if (fread(h, 1, 46, zf_) != 46 || get32(h) != kSigCentral) { snprintf(err, errLen, "corrupt central directory"); return false; }
         uint16_t nlen = get16(h + 28);
-        if (fread(raw, 1, nlen, zf_) != nlen) { snprintf(err, errLen, "corrupt central directory"); return false; }
-        raw[nlen] = '\0';
+        if (!readName(zf_, nlen, raw, sizeof(raw))) { snprintf(err, errLen, "corrupt central directory"); return false; }
         fseek(zf_, get16(h + 30) + get16(h + 32), SEEK_CUR);
         normalize(raw, norm, sizeof(norm));
         if (skipName(norm)) continue;
@@ -1075,8 +1086,7 @@ bool ZipImport::open(const char* zipPath, char* err, size_t errLen, Mode mode,
         uint32_t usize  = get32(h + 24);
         uint16_t nlen   = get16(h + 28);
         uint32_t loff   = get32(h + 42);
-        if (fread(raw, 1, nlen, zf_) != nlen) { snprintf(err, errLen, "corrupt central directory"); return false; }
-        raw[nlen] = '\0';
+        if (!readName(zf_, nlen, raw, sizeof(raw))) { snprintf(err, errLen, "corrupt central directory"); return false; }
         fseek(zf_, get16(h + 30) + get16(h + 32), SEEK_CUR);
 
         normalize(raw, norm, sizeof(norm));

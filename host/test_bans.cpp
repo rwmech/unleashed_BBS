@@ -374,6 +374,43 @@ int main() {
               !g.locked("Quinn", t + BBS_LOCK_MS + 1 + 0x80000000u));
     }
 
+    // ---- 1.3.0: a full lockout table still counts -------------------------
+    //
+    // **A catch.** One wrong password against each of eight handles filled
+    // the table, and from then on a ninth account could be guessed at one
+    // password a call for ever: fail() said "end the call" and counted
+    // nothing, and locked() never came true.
+    {
+        LoginGuard g;
+        const uint32_t t = 1000;
+        for (int i = 0; i < BBS_LOCK_SLOTS; ++i) {
+            char h[8];
+            snprintf(h, sizeof(h), "fill%d", i);
+            g.fail(h, t);
+        }
+        bool ended = true;
+        for (int i = 0; i < BBS_LOCK_FAILS; ++i) {
+            check("a full lockout table: not locked before its five", !g.locked("Victim", t));
+            ended = g.fail("Victim", t) && ended;
+        }
+        check("a full lockout table: every wrong password still ends the call", ended);
+        check("a full lockout table: the fifth locks the handle", g.locked("Victim", t + 1));
+        check("a full lockout table: whatever case it is typed in", g.locked("VICTIM", t + 1));
+        g.clear("Victim");
+        check("a full lockout table: a right password elsewhere lifts nothing", g.locked("Victim", t + 1));
+        int others = 0;
+        for (int i = 0; i < 64; ++i) {
+            char h[8];
+            snprintf(h, sizeof(h), "u%d", i);
+            if (g.locked(h, t + 1)) ++others;
+        }
+        check("a full lockout table: most other handles are left alone", others < 24);
+        LoginGuard ticked = g;
+        ticked.tick(t + BBS_LOCK_MS + 1);
+        check("a full lockout table: the lock runs out", !g.locked("Victim", t + BBS_LOCK_MS + 1) &&
+                                                             !ticked.locked("Victim", t + 2));
+    }
+
     printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

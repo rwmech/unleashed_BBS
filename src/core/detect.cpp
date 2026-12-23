@@ -191,7 +191,13 @@ Detector::Result Detector::feed(uint8_t b, uint32_t now, ByteSink& out) {
                 out.putc(0x0D);
                 return finish(TermType::Pet80, Charset::Petscii, 80, 25, out);
             }
-            askCols(now, out);
+            // Asked again on the time already running (1.3.0): a key a minute
+            // that was neither used to hold the node for ever.
+            {
+                const uint32_t until = deadline_;
+                askCols(now, out);
+                deadline_ = until;
+            }
             return Result::Pending;
 
         case St::Done:
