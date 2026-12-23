@@ -16,7 +16,9 @@
  *               the timing parameters, 0xFF "leave KISS".
  *
  *               And the TNCs' own ways into KISS, as data rather than
- *               literals: a Kantronics takes INTFACE KISS then RESET, a
+ *               literals: a Kantronics takes INTFACE KISS then RESET (with
+ *               XFLOW OFF first, and its autobaud and callsign questions
+ *               answered when it is fresh from the factory: Ear), a
  *               TNC-2 class unit (MFJ, PacComm, the TAPR TNC-2 and its
  *               clones) KISS ON then RESTART. Each is a list of lines with a
  *               wait after each, which the ham plugin sends one at a time
@@ -29,7 +31,7 @@
  *               shorter valid one with the wrong data in it.
  *
  * Interfaces:   kiss::encode, kiss::Decoder, kiss::Model, kiss::initSteps,
- *               kiss::parseCustom, kiss::kExit
+ *               kiss::Ear, kiss::parseCustom, kiss::kExit
  * Depends on:   nothing
  * Libraries:    none (libc)
  * Targets:      ESP32-WROOM-32E (ESP-IDF 5.3.1) and the Linux host build
@@ -150,13 +152,31 @@ enum class Model : uint8_t {
 
 struct Step {
     const char* text;   // bytes to send, may hold control characters
-    uint16_t    len;    // how many
+    uint8_t     len;    // how many
+    bool        prompt; // go on as soon as the TNC shows "cmd:"; waitMs is then the most to wait
     uint16_t    waitMs; // pause after sending, before the next step
 };
 
 // initSteps: the preset's steps, and how many. Custom has none here: its
 // lines come from parseCustom.
 const Step* initSteps(Model m, uint8_t& count);
+
+// ---------------------------------------------------------------------------
+// Ear: what a TNC that is not in KISS yet is saying, fed a byte at a time.
+// Only the three things the way in has to act on: the command prompt, and
+// the two questions a Kantronics asks when it is fresh from the factory or a
+// hard reset ("PRESS (*) TO SET BAUD RATE" at one speed after another until
+// a "*" comes back, then "ENTER YOUR CALLSIGN=>"). At the wrong speed the
+// first is noise, so a match means the speeds agree now.
+// ---------------------------------------------------------------------------
+enum class Said : uint8_t { Nothing, Prompt, Baud, Call };
+
+class Ear {
+public:
+    Said push(uint8_t c);
+private:
+    char tail_[8] = {};     // the last eight characters, bit 7 off
+};
 
 // modelName / modelFromText: the words CONFIG and system.cfg use
 // ("kiss", "kantronics", "tnc2", "custom").

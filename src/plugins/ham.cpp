@@ -114,6 +114,10 @@ struct State {
     uint32_t      stepAt = 0;
     bool          stepSent = false;
     bool          ready = false;     // in KISS, parameters sent
+    kiss::Ear     ear;               // what the TNC says on the way into KISS
+    bool          prompted = false;  // it showed cmd: since the step was sent
+    bool          asked = false;     // it asked for its baud rate or callsign (logged once)
+    bool          mute = false;      // the preset never saw a prompt, and nothing has come since
     uint32_t      beaconAt = 0;
     bool          beaconSent = false;
     uint16_t      nodes = 0;         // the reserved nodes, as lineOpen's mask
@@ -495,6 +499,27 @@ void stop() {
     freeState();
 }
 
+// hearTnc: what the TNC said before KISS. A Kantronics fresh from the factory
+// (or a hard reset) asks for a "*" at the speed it can be read at, then for a
+// callsign; the board answers both, with its own call less the SSID. Each
+// answer starts the step's wait again. Nothing is answered for another
+// model, and in KISS nothing here runs.
+void hearTnc(kiss::Said said, uint32_t now) {
+    if (said == kiss::Said::Nothing) return;
+    if (said == kiss::Said::Prompt) { g->prompted = true; return; }
+    if (cfg().model != kiss::Model::Kantronics) return;
+    if (!g->asked) plat::log("ham: a TNC with no settings: giving it the baud rate and a callsign");
+    g->asked = true;
+    if (said == kiss::Said::Baud) {
+        txQueue(reinterpret_cast<const uint8_t*>("*"), 1);
+    } else {
+        const char* c = cfg().call;
+        txQueue(reinterpret_cast<const uint8_t*>(c), strcspn(c, "-"));
+        txQueue(reinterpret_cast<const uint8_t*>("\r"), 1);
+    }
+    g->stepAt = now;
+}
+
 // ---------------------------------------------------------------------------
 // tick: every 20 ms (PF_FAST). The TNC's bytes into frames, frames into the
 // engine, its timers, the lines' input into their sessions, and the UART.
@@ -505,14 +530,19 @@ void tick(uint32_t now) {
 
     if (!g->ready) {
         // The way into KISS, one step at a time, never waiting on the loop.
-        while (tncRead(buf, sizeof(buf))) {}       // the TNC's own chatter, not frames
+        while (const size_t n = tncRead(buf, sizeof(buf)))   // the TNC's own chatter, not frames
+            for (size_t k = 0; k < n; ++k) hearTnc(g->ear.push(buf[k]), now);
         if (g->step < g->nSteps) {
             const kiss::Step& st = g->steps[g->step];
             if (!g->stepSent) {
                 txQueue(reinterpret_cast<const uint8_t*>(st.text), st.len);
                 g->stepSent = true;
+                g->prompted = false;
                 g->stepAt = now;
-            } else if (plat::since(now, g->stepAt) >= st.waitMs) {
+            } else if (plat::since(now, g->stepAt) >= (st.prompt && g->prompted ? 300u : st.waitMs)) {
+                // A TNC with nothing to say gets the lines anyway: only its
+                // transmit wire may be at fault, and HAM says it is silent.
+                if (st.prompt) g->mute = !g->prompted;
                 ++g->step;
                 g->stepSent = false;
             }
@@ -522,7 +552,8 @@ void tick(uint32_t now) {
             txQueue(p, n);
             g->dec.reset();
             g->ready = true;
-            plat::log("ham: TNC in KISS mode");
+            if (g->mute) plat::log("ham: no answer from the TNC: check its wiring and the Baud row");
+            else         plat::log("ham: TNC in KISS mode");
         }
         txPump();
         return;
@@ -535,6 +566,7 @@ void tick(uint32_t now) {
             if (!g->dec.push(buf[k])) continue;
             if (g->dec.cmd() != kiss::CMD_DATA || g->dec.port() != 0) continue;
             ++g->inFrames;
+            g->mute = false;
             g->eng.receive(g->dec.data(), g->dec.len(), now);
         }
         if (n < sizeof(buf)) break;
@@ -588,7 +620,7 @@ void cmdHam(Bbs& b, Session& s, const char*, uint32_t) {
         return;
     }
     snprintf(line, sizeof(line), "%s  %s TNC  %s", cfg().call, kiss::modelName(cfg().model),
-             g->ready ? "in KISS" : "starting");
+             !g->ready ? "starting" : g->mute ? "no answer" : "in KISS");
     t.text(tl, line);
     t.nl(tl);
     snprintf(line, sizeof(line), "Frames in %lu, out %lu",
@@ -622,7 +654,7 @@ const PluginSetting kSettings[] = {
     { "call",  "Callsign", PS_TEXT, 0, 0, 9, "The board's call. N0CALL or N0CALL-1.", nullptr,
       "Station callsign", "The board's own call, the source of every frame it sends: N0CALL or N0CALL-1." },
     { "tnc",   "TNC",      PS_CYCLE, 0, 0, 10, "How it is put into KISS mode.", kModels,
-      "TNC model", "kiss: already in KISS. kantronics: INTFACE KISS. tnc2: KISS ON. custom: Init." },
+      "TNC model", "kiss: already in KISS. kantronics: KPC-3, KPC-3+. tnc2: KISS ON. custom: Init." },
     { "init",  "Init",     PS_TEXT, 0, 0, 120, "Custom only: lines split by |, ^C.", nullptr,
       "Custom init lines", "Custom only: the lines that put the TNC in KISS, split by |. ^C is Ctrl-C." },
     { "rx",    "RX pin",   PS_PIN, -1, BBS_GPIO_MAX, 2, "The TNC's TX, through the MAX3232.", nullptr,

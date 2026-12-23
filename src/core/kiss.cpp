@@ -9,7 +9,8 @@
  *
  * Purpose:      See kiss.h.
  *
- * Interfaces:   kiss::encode, kiss::Decoder, kiss::initSteps, parseCustom
+ * Interfaces:   kiss::encode, kiss::Decoder, kiss::Ear, kiss::initSteps,
+ *               parseCustom
  * Depends on:   nothing
  * Libraries:    none (libc)
  * Targets:      ESP32-WROOM-32E (ESP-IDF 5.3.1) and the Linux host build
@@ -112,27 +113,52 @@ bool Decoder::push(uint8_t c) {
 
 namespace {
 
+} // namespace
+
+Said Ear::push(uint8_t c) {
+    memmove(tail_, tail_ + 1, sizeof(tail_) - 1);
+    tail_[7] = static_cast<char>(c & 0x7F);
+    if (!memcmp(tail_ + 4, "cmd:", 4))     return Said::Prompt;
+    if (!memcmp(tail_ + 2, "PRESS ", 6))   return Said::Baud;
+    if (!memcmp(tail_, "CALLSIGN", 8))     return Said::Call;
+    return Said::Nothing;
+}
+
+namespace {
+
 // The presets. Every one starts with C0 FF C0 and a pause, so a TNC already
 // in KISS from an earlier start goes back to its command prompt and reads
 // the lines as commands; a TNC already at its prompt answers "?EH" to the
 // three bytes, which is harmless. Then Ctrl-C and a CR: Ctrl-C takes a TNC
 // out of converse mode into command mode, and the CR gets a fresh prompt.
-#define K_STR(s) s, static_cast<uint16_t>(sizeof(s) - 1)
+#define K_STR(s) s, static_cast<uint8_t>(sizeof(s) - 1)
 
+// A Kantronics, from the KPC-3 Plus manual (Rev H; pages in HAM.md):
+//   - The third step waits for "cmd:" and up to 40 s for it, because a unit
+//     fresh from the factory first goes round its speeds asking for a "*",
+//     then asks for a callsign. The ham plugin answers both (Ear above).
+//   - INTFACE TERMINAL, because it ships as NEWUSER, a set of 22 commands
+//     that XFLOW is not known to be in. It holds without a RESET.
+//   - XFLOW OFF, because it ships ON: with it a 0x13 in a frame would stop
+//     the TNC's output, and users report it starting the unit's late packets.
+//   - INTFACE KISS only takes hold at the RESET, and is kept over a power
+//     cycle. In KISS nothing is printed, so the last wait is a plain one.
 const Step kKantronics[] = {
-    { "\xC0\xFF\xC0",     3, 700 },
-    { K_STR("\x03\r"),      500 },
-    { K_STR("\r"),          500 },
-    { K_STR("INTFACE KISS\r"), 700 },
-    { K_STR("RESET\r"),    3000 },
+    { "\xC0\xFF\xC0",               3, false,   700 },
+    { K_STR("\x03\r"),                false,   500 },
+    { K_STR("\r"),                    true,  40000 },
+    { K_STR("INTFACE TERMINAL\r"),    true,   1500 },
+    { K_STR("XFLOW OFF\r"),           true,   1500 },
+    { K_STR("INTFACE KISS\r"),        true,   1500 },
+    { K_STR("RESET\r"),               false,  3000 },
 };
 
 const Step kTnc2[] = {
-    { "\xC0\xFF\xC0",     3, 700 },
-    { K_STR("\x03\r"),      500 },
-    { K_STR("\r"),          500 },
-    { K_STR("KISS ON\r"),   700 },
-    { K_STR("RESTART\r"),  3000 },
+    { "\xC0\xFF\xC0",     3, false, 700 },
+    { K_STR("\x03\r"),      false, 500 },
+    { K_STR("\r"),          false, 500 },
+    { K_STR("KISS ON\r"),   false, 700 },
+    { K_STR("RESTART\r"),   false, 3000 },
 };
 
 #undef K_STR
@@ -197,7 +223,8 @@ uint8_t parseCustom(const char* text, char* buf, size_t bufCap,
         if (!any || at == start) { at = start; continue; }
         buf[at++] = '\r';
         steps[made].text   = buf + start;
-        steps[made].len    = static_cast<uint16_t>(at - start);
+        steps[made].len    = static_cast<uint8_t>(at - start);   // CONFIG's Init is 120 at most
+        steps[made].prompt = false;
         steps[made].waitMs = waitMs;
         ++made;
     }

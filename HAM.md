@@ -21,8 +21,8 @@
 
 # Packet radio
 
-Applies to versions: firmware 1.3.0-ham.4 and later (unreleased; host-tested,
-never yet on a radio).
+Applies to versions: firmware 1.3.0 and later (unreleased; host-tested, never
+yet on a radio or a real TNC).
 
 The board takes calls over packet radio through an RS-232 TNC. The TNC is
 only the modem: it is put in KISS mode and the board runs AX.25 itself, so
@@ -63,7 +63,7 @@ Examples here use `N0CALL`. Use your own call.
   3 RXD in, 7 GND. Many TNC ports are wired like a modem (DCE) and take a
   straight cable from a computer; some are wired like a computer and need a
   null-modem cable (2 and 3 crossed). If nothing at all comes back, swap the
-  two data wires first.
+  two data wires first. (A KPC-3 Plus is DCE, with a table of its own below.)
 - **Handshake.** The board uses no hardware flow control. A TNC that waits for
   it can be told it is there with loops at the TNC's connector: RTS to CTS
   (DB9 7 to 8, DB25 4 to 5) and DTR to DSR and DCD (DB9 4 to 6 and 1, DB25 20
@@ -74,6 +74,130 @@ Examples here use `N0CALL`. Use your own call.
   is the serial speed. Set the TNC's serial speed once from a PC terminal, as
   its manual says, before it goes in KISS.
 
+### Kantronics KPC-3 Plus
+
+Page numbers are the KPC-3 Plus User's Guide, 236 pages, as
+[ManualsLib carries it](https://www.manualslib.com/manual/907164/Kantronics-Kpc-3-Plus.html).
+
+**The DB9 on a KPC-3 Plus is the radio port, not the computer port.** Every
+version we found a source for has it, marked `Radio`: a female DB9 with audio
+and PTT on it (p. 212). **Never connect RS-232 to it**: on that connector pin 3
+is PTT and pin 2 is the carrier detect input. The computer port is one of two
+other connectors:
+
+| On the back | What it is | With this board |
+|---|---|---|
+| Female **DB25** marked `Computer`, plus the DB9 | The RS-232 model (p. 37, p. 209) | Yes, through a MAX3232, as below |
+| Square **USB type B**, plus the DB9, no DB25 | The later USB model. Kantronics: "Instead of the DB25 RS232 jack" ([KPC-3+ page](https://kantronics.com/?p=75)) | No. It has no RS-232, and the board is not a USB host |
+| A DB9 marked `Computer` | No Kantronics source we found describes one | Check the marking and the model again before wiring anything |
+
+The computer port is wired as DCE, like a modem (p. 209), so its names are the
+computer's: TXD goes **into** the TNC. Computer port to MAX3232 (pins, p. 210):
+
+| DB25 pin | Name | Direction | Connect to |
+|---|---|---|---|
+| 2 | TXD | into the TNC | MAX3232 T1OUT (from the board's TX pin) |
+| 3 | RXD | out of the TNC | MAX3232 R1IN (to the board's RX pin) |
+| 7 | SG | ground | MAX3232 GND |
+| 4 | RTS | into the TNC | loop to pin 5 |
+| 5 | CTS | out of the TNC | loop to pin 4 |
+
+- **Fit the 4 to 5 loop.** The TNC checks RTS before it sends, and "always uses
+  hardware flow control" (p. 72, p. 211). The manual does not say how it takes
+  an RTS left open; it allows software that wires only 2, 3 and 7 (p. 38), so
+  that may work. The loop also matters for the late packets fault below.
+- DSR (6), DCD (8) and DTR (20) can stay open. The TNC ignores DTR (p. 211).
+- **Leave pins 11, 13 and 18 alone.** Jumpers inside can make 13 a power input
+  or a reset, and 11 and 18 analog inputs (p. 152, p. 211).
+- A straight DB25 to DB9 modem cable (not null-modem) brings the same signals
+  to a DB9: 2 RXD, 3 TXD, 5 ground, 7 RTS, 8 CTS (p. 38).
+
+**As it leaves the factory, or after a hard reset:**
+
+- The manual sets the terminal to 8 data bits, no parity, 1 stop bit (p. 40),
+  which is what the board uses. ABAUD is 0: at power-up the TNC sends
+  `PRESS (*) TO SET BAUD RATE` at one speed after another until it gets a `*`
+  (p. 41, p. 151). At any speed but the right one that is noise. The speed is
+  then kept in battery-backed memory.
+- It then asks `ENTER YOUR CALLSIGN=>`, keeps the answer, signs on and shows
+  `cmd:`.
+- INTFACE is NEWUSER, a set of 22 commands (p. 57, p. 173). XFLOW (software
+  flow control) is ON (p. 42), which is not wanted in KISS: 0x13 is an ordinary
+  byte in a packet.
+- ABAUD goes to 19200 (p. 151). Do not set the board's Baud higher.
+
+**In and out of KISS (p. 142).** At `cmd:`, `INTFACE KISS`, then `RESET`. It
+takes hold at the RESET and prints nothing afterwards: silence is what success
+looks like. It stays in KISS when the power is turned off. Three bytes,
+`C0 FF C0`, bring it out, or a hard reset does (jumper J11 inside, p. 215, which
+clears every setting and the mailbox).
+
+**What `kantronics` does**, from each state it may find the TNC in:
+
+| Found | What the board does |
+|---|---|
+| In KISS already | `C0 FF C0`, then the lines below |
+| At `cmd:`, NEWUSER or TERMINAL | `INTFACE TERMINAL`, `XFLOW OFF`, `INTFACE KISS`, `RESET` |
+| In converse mode | Ctrl-C first, then the same |
+| Asking for its baud rate | Sends `*` when the question comes in readable, which sets the TNC to the board's Baud; gives its own callsign, less the SSID; then the same |
+| Set to another speed than Baud | Nothing works, and it says so. Change the Baud row to match |
+
+It waits up to 40 seconds for `cmd:`. If that never comes it sends the lines
+anyway, logs `ham: no answer from the TNC: check its wiring and the Baud row`,
+and HAM shows `no answer` until a frame arrives. HOST, GPS and MODEM mode are
+not handled: put such a unit back at `cmd:` by hand first.
+
+**Late packets in KISS: a known fault of the KPC-3 Plus.** Users have reported
+since 2011 that after hours or days in KISS mode a KPC-3+ hands received packets
+over many minutes late, until it is reset
+([aprs.fi](https://blog.aprs.fi/2011/03/kantronics-kpc3-considered-harmful.html),
+[packet-radio.net](https://packet-radio.net/kantronics-kpc3-kiss-considered-harmful/)).
+A BBS caller would see a dead link. We found no word of a firmware fix. Two
+things are reported to stop it: RTS looped to CTS (the loop above), and software
+flow control off (the board sends XFLOW OFF). Both are users' reports, not
+Kantronics'. If callers cannot connect after some days, change and save a row in
+CONFIG hamradio: that restarts the plugin, which resets the TNC.
+
+**Not found in any source, so unproven until a real unit is on the bench:** the
+order and pace of the baud rates; whether the `C0 FF C0` sent first can confuse
+that question; how it takes an open RTS; whether XFLOW matters inside KISS; how
+long it takes to come out of KISS; the longest KISS frame it takes (keep Paclen
+at 128).
+
+## First bench with a KPC-3 Plus
+
+Do it in this order. **Leave the radio's mic and PTT unconnected until step 6**:
+from the DB9, wire only pin 5 (receive audio) and pin 6 (ground) to the radio's
+speaker or data output. Then nothing can transmit, whatever the board does.
+
+1. Look at the back. A female DB25 marked `Computer` is what you want. The DB9
+   is for the radio.
+2. With a USB to RS-232 adapter and a straight DB25 to DB9 modem cable, open a
+   terminal at 9600, 8 data bits, no parity, 1 stop bit, and power the TNC on.
+   - `PRESS (*) TO SET BAUD RATE` among noise: press `*` when you can read it,
+     then type your callsign and Enter.
+   - A sign-on and `cmd:`: good.
+   - Noise only: try 1200, 4800, 19200.
+   - Nothing at all: it may be in KISS. Send `C0 FF C0` (Alt+192, Alt+255,
+     Alt+192 on the keypad, where the terminal passes them, p. 142). Last
+     resort: a hard reset (p. 215), whose own messages come at 1200.
+3. At `cmd:` type `VERSION` and note it, then `ABAUD 9600` and `RESET`. After
+   the sign-on, `MONITOR ON`, and tune the radio to a busy packet channel (APRS
+   is 144.390 MHz in North America, 144.800 MHz in Europe). The Receive light
+   shows signals and packets should print. That proves the radio, the audio
+   level and the TNC with no BBS in it.
+4. Power everything off. Move the DB25 to the MAX3232 as in the table, with the
+   4 to 5 loop. In `CONFIG hamradio` set Callsign, TNC `kantronics`, the two
+   pins, Baud 9600, Lines 0, and leave the Beacon at 0 minutes. Switch it on.
+5. The console should say `ham: TNC in KISS mode` within a few seconds, and
+   `HAM` `in KISS`. Watch `Frames in` in `HAM`: **`Frames in` climbing as packets
+   are heard is the proof that receive works.** `no answer` is the wiring or the
+   Baud row.
+6. Only then connect the mic and PTT, with your own callsign set, on a frequency
+   you may use, at low power. Set Lines to 1 and connect from a second station.
+   Even with Lines at 0 the board answers a station that calls it (with a
+   refusal), so an unconnected PTT is the only sure way to keep it silent.
+
 ## Putting the TNC in KISS mode
 
 CONFIG hamradio's TNC row picks how:
@@ -81,13 +205,14 @@ CONFIG hamradio's TNC row picks how:
 | TNC | What the board sends | Leaving KISS |
 |---|---|---|
 | `kiss` | nothing: the TNC is already in KISS (or is a KISS-only modem) | |
-| `kantronics` | `INTFACE KISS`, then `RESET` | `C0 FF C0` |
+| `kantronics` | `INTFACE TERMINAL`, `XFLOW OFF`, `INTFACE KISS`, then `RESET` | `C0 FF C0` |
 | `tnc2` | `KISS ON`, then `RESTART` | `C0 FF C0` |
 | `custom` | the Init row's lines, split by `\|`, each ending in CR; `^C` is Ctrl-C, `^[` ESC, `^^` a caret | |
 
 Before the commands the board sends `C0 FF C0` (leave KISS, in case the TNC is
 already in it) and a Ctrl-C and a CR to wake a command prompt. It waits after
-each step and never holds the other callers while it does. Once in KISS it
+each step (for a Kantronics, for its `cmd:`) and never holds the other callers
+while it does. Once in KISS it
 sends TXDELAY, persistence, slot time, TX tail and duplex as KISS frames.
 
 A Kantronics remembers `INTFACE KISS` across power cycles; getting back to its
@@ -188,5 +313,8 @@ It flags every frame of the board's the spec does not allow. On the host,
 python tools/fake_tnc.py --port 8001 --board N0CALL-10 --call N0CALL-7
 BBS_HOST_TNC=127.0.0.1:8001 host/bbs_host data 6400
 ```
+
+With `--model kantronics --start fresh` (or `cmd`, `converse`, `kiss`,
+`silent`) it plays a KPC-3 Plus found in that state, from its manual.
 
 `tools/harness.sh --only=ham` runs the tests that use it.

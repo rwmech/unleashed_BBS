@@ -649,16 +649,40 @@ class FakeTnc:
 
     model: "kiss"  KISS from the start (Direwolf's KISS port)
            "tnc2"  a command prompt until KISS ON then RESTART
-           "kantronics"  a command prompt until INTFACE KISS then RESET
+           "kantronics"  a KPC-3 Plus, played from its manual (Rev H): see
+                         _kpc_tick and _kpc_bytes. start says how it is found:
+             "cmd"       at cmd:, set up before, INTFACE TERMINAL
+             "fresh"     from the factory: autobaud, then the callsign
+                         question, then cmd: with the NEWUSER command set
+             "converse"  in converse mode, where a typed line goes on the air
+             "kiss"      in KISS from an earlier start (kept over power off)
+             "silent"    nothing it says reaches the board
     """
 
-    def __init__(self, port=0, board="N0CALL", k=4, paclen=128, model="kiss", verbose=False):
+    # The speeds the autobaud message is tried at. The manual gives the set
+    # (ABAUD, p. 151) and not the order or the time spent on each.
+    RATES = (1200, 2400, 4800, 9600, 19200)
+    # Commands the manual does not list in the NEWUSER set (pp. 57, 58).
+    NOT_NEWUSER = ("XFLOW",)
+
+    def __init__(self, port=0, board="N0CALL", k=4, paclen=128, model="kiss", verbose=False,
+                 start="cmd", baud=9600):
         self.board = board
         self.k = k
         self.paclen = paclen
         self.model = model
         self.verbose = verbose
-        self.kiss_on = model == "kiss"
+        self.kiss_on = model == "kiss" or (model == "kantronics" and start == "kiss")
+        self.start = start
+        self.baud = baud          # the speed the board's UART is at
+        self.kpc = {"fresh": "autobaud", "converse": "converse"}.get(start, "cmd")
+        self.intface = {"fresh": "NEWUSER", "kiss": "KISS"}.get(start, "TERMINAL")
+        self.xflow = True         # the factory default (p. 42)
+        self.mycall = "" if start == "fresh" else "N0CALL"
+        self.rate = 0             # which of RATES the autobaud message is at
+        self.rate_at = 0.0
+        self.stars = 0            # "*" bytes that arrived in autobaud
+        self.aired = []           # lines typed in converse: a real one transmits them
         self.cmdline = bytearray()
         self.commands = []        # lines typed at the command prompt
         self.params = {}          # KISS parameter frames seen: cmd -> value
@@ -713,6 +737,8 @@ class FakeTnc:
         now = time.time()
         for st in list(self.stations.values()):
             st.timers(now)
+        if self.model == "kantronics" and not self.kiss_on:
+            self._kpc_tick(now)
         if not self.conn:
             time.sleep(wait)
             return
@@ -730,7 +756,7 @@ class FakeTnc:
             self.conn = None
             return
         if not self.kiss_on:
-            self._command_bytes(data)
+            (self._kpc_bytes if self.model == "kantronics" else self._command_bytes)(data)
             return
         for cmd, payload in self.reader.feed(data):
             self._kiss_frame(cmd, payload)
@@ -751,11 +777,84 @@ class FakeTnc:
                     self._send_raw(b"\r\ncmd:")
                     if self.model == "tnc2" and line == "RESTART" and "KISS ON" in self.commands:
                         self.kiss_on = True
-                    if self.model == "kantronics" and line == "RESET" and "INTFACE KISS" in self.commands:
-                        self.kiss_on = True
                 continue
             if 0x20 <= b < 0x7F:
                 self.cmdline.append(b)
+
+    # -- a KPC-3 Plus that is not in KISS ---------------------------------
+    def _say(self, text):
+        if self.start != "silent":
+            self._send_raw(text)
+
+    def _kpc_tick(self, now):
+        # AUTOBAUD (pp. 41, 151): the question at one speed after another. At
+        # a speed that is not the board's it arrives as noise.
+        if self.kpc != "autobaud" or now - self.rate_at < 0.4:
+            return
+        self.rate_at = now
+        self.rate = (self.rate + 1) % len(self.RATES)
+        msg = b"\r\nPRESS (*) TO SET BAUD RATE\r\n"
+        if self.RATES[self.rate] != self.baud:
+            msg = bytes((b * 37 + 91) & 0xFF for b in msg)
+        self._say(msg)
+
+    def _kpc_signon(self):
+        # RESET (p. 195) and the power-up: the sign-on, then the prompt.
+        self._say(b"\r\nKANTRONICS KPC3P VERSION 9.1\r\ncmd:")
+
+    def _kpc_bytes(self, data):
+        for b in data:
+            if self.kpc == "autobaud":
+                # Only a "*" at the speed being listened at counts.
+                if b == 0x2A:
+                    self.stars += 1
+                    if self.RATES[self.rate] == self.baud:
+                        self.kpc = "callsign"
+                        self.cmdline = bytearray()
+                        self._say(b"\r\nENTER YOUR CALLSIGN=> ")
+                continue
+            if b == 0x03:                       # COMMAND, Ctrl-C (p. 42)
+                self.cmdline = bytearray()
+                if self.kpc == "converse":
+                    self.kpc = "cmd"
+                    self._say(b"\r\ncmd:")
+                continue
+            if b not in (0x0D, 0x0A):
+                self.cmdline.append(b)
+                continue
+            line = self.cmdline.decode("latin-1").strip().upper()
+            self.cmdline = bytearray()
+            if self.kpc == "converse":
+                self.aired.append(line)
+                continue
+            if self.kpc == "callsign":
+                if line:
+                    self.mycall = line
+                    self.kpc = "cmd"
+                    self._kpc_signon()
+                continue
+            if not line:
+                self._say(b"\r\ncmd:")
+                continue
+            self.commands.append(line)
+            self.log(f"cmd: {line}")
+            words = line.split()
+            if words[0] in self.NOT_NEWUSER and self.intface == "NEWUSER":
+                self._say(b"\r\nEH?\r\ncmd:")
+            elif words[0] == "XFLOW" and len(words) == 2:
+                self.xflow = words[1] != "OFF"
+                self._say(b"\r\ncmd:")
+            elif words[0] == "INTFACE" and len(words) == 2:
+                self.intface = words[1]         # KISS waits for the RESET (p. 174)
+                self._say(b"\r\ncmd:")
+            elif line == "RESET":
+                if self.intface == "KISS":
+                    self.kiss_on = True         # and not a word (p. 142)
+                    self.reader = KissReader()
+                    return
+                self._kpc_signon()
+            else:
+                self._say(b"\r\nEH?\r\ncmd:")
 
     def _send_raw(self, b):
         if self.conn:
@@ -770,6 +869,10 @@ class FakeTnc:
         if cmd == 0xFF:
             self.kiss_on = self.model == "kiss"
             self.log("the board left KISS")
+            if self.model == "kantronics":
+                self.kpc = "cmd"
+                self.intface = "TERMINAL"
+                self._kpc_signon()
             return
         if port != 0:
             self._violation(f"a KISS frame for port {port}")
@@ -843,13 +946,15 @@ def main():
     ap.add_argument("--board", default="N0CALL")
     ap.add_argument("--call", default="N0CALL-1")
     ap.add_argument("--model", default="kiss", choices=["kiss", "tnc2", "kantronics"])
+    ap.add_argument("--start", default="cmd", choices=["cmd", "fresh", "converse", "kiss", "silent"],
+                    help="how a kantronics TNC is found")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
     if a.self_test:
         good = self_test()
         print("fake_tnc self-test:", "passed" if good else "FAILED")
         sys.exit(0 if good else 1)
-    tnc = FakeTnc(port=a.port, board=a.board, model=a.model, verbose=True)
+    tnc = FakeTnc(port=a.port, board=a.board, model=a.model, verbose=True, start=a.start)
     print(f"fake_tnc: listening on 127.0.0.1:{tnc.port}, waiting for the board", file=sys.stderr)
     if not tnc.accept(timeout=600):
         sys.exit("fake_tnc: nobody came")
