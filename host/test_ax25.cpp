@@ -270,6 +270,10 @@ struct Air {
     uint32_t sent = 0;
     bool deaf[2] = { false, false };   // a side that hears nothing
     unsigned iFrames[2] = { 0, 0 };    // I-frames each side put on the air
+    unsigned polls[2] = { 0, 0 };      // and S commands with P: a T1 or T3 that ran out
+    // One transmitter at a time, us microseconds a byte, 0 for no air time
+    // at all: a frame waits for the one before it, as in a TNC's buffer.
+    uint32_t us = 0, busyTo = 0;
 };
 
 struct Side {
@@ -303,6 +307,13 @@ void sSend(void* ctx, const uint8_t* f, size_t n) {
     {
         ax25::Frame fr;
         if (ax25::decode(f, n, fr) && fr.kind() == ax25::Kind::I) ++a.iFrames[s->id];
+        if (fr.kind() == ax25::Kind::S && fr.command && fr.pf()) ++a.polls[s->id];
+    }
+    uint32_t out = s->now;
+    if (a.us) {
+        if (static_cast<int32_t>(a.busyTo - out) > 0) out = a.busyTo;
+        out += static_cast<uint32_t>((n + 6) * a.us / 1000);     // FCS, flags, stuffing
+        a.busyTo = out;
     }
     const bool lost = a.rng.chance(a.loss);
     trace(lost ? "LOST" : "send", s->id, s->now, f, n);
@@ -312,7 +323,7 @@ void sSend(void* ctx, const uint8_t* f, size_t n) {
                c.held, static_cast<int>(c.state));
     }
     if (lost) return;
-    Air::Pkt p{ s->now + a.delay, 1 - s->id, std::vector<uint8_t>(f, f + n) };
+    Air::Pkt p{ out + a.delay, 1 - s->id, std::vector<uint8_t>(f, f + n) };
     // Reordering is a frame overtaken by the next one or two. One radio
     // channel never reorders at all; a frame arriving after eight newer ones
     // would alias in modulo 8, and no AX.25 implementation survives that, so
@@ -744,6 +755,285 @@ void testGather() {
     check("a trickle still goes, a frame each gather", air.iFrames[0] - before >= 5);
 }
 
+// ===========================================================================
+// One engine and a station played by hand, for what two of our own engines
+// never do to each other.
+// ===========================================================================
+struct Hand {
+    Air  air;
+    Side a;
+    ax25::Addr me;                       // the station's call
+    Hand() {
+        setup(a, 0, air, "N0CALL", 4, 128);
+        ax25::parseCall("N0CALL-7", me);
+    }
+    // One frame to the board. legacy: both C bits clear, a 1.x station.
+    void tell(uint8_t ctl, bool command, bool legacy = false, const char* via = nullptr) {
+        ax25::Frame f;
+        ax25::parseCall("N0CALL", f.dest);
+        f.src = me;
+        f.command = command;
+        f.ctl = ctl;
+        if (via) { f.ndigi = 1; ax25::parseCall(via, f.digi[0]); f.repeated[0] = true; }
+        uint8_t b[96];
+        const size_t n = ax25::encode(f, b, sizeof(b));
+        if (legacy) { b[6] &= 0x7F; b[13] &= 0x7F; }
+        air.q.clear();
+        a.e.receive(b, n, a.now);
+    }
+    // The clock on by ms, a poll every 100.
+    void wait(uint32_t ms) {
+        for (uint32_t t = 0; t < ms; t += 100) { a.now += 100; a.e.poll(a.now); }
+    }
+    // What the board sent since the last tell(): the last frame, false for none.
+    bool said(ax25::Frame& f) {
+        return !air.q.empty() && ax25::decode(air.q.back().b.data(), air.q.back().b.size(), f);
+    }
+    bool saidU(uint8_t type) {
+        ax25::Frame f;
+        return said(f) && f.kind() == ax25::Kind::U && f.type() == type;
+    }
+    ax25::State st() const { return a.e.state(0); }
+};
+
+constexpr uint8_t kP = ax25::C_PF;
+
+// A TNC-2 with AX25L2V2 off: both C bits alike on everything it sends.
+void testLegacy() {
+    printf("AX.25 a 1.x station\n");
+    Hand h;
+    h.a.now = 1000;
+    h.tell(ax25::C_SABM | kP, true, true);
+    check("its SABM is answered UA", h.saidU(ax25::C_UA) && h.st() == ax25::State::Connected);
+    h.wait(21000);                                      // T3 runs out: the board asks
+    check("an idle link is polled", h.st() == ax25::State::TimerRecovery);
+    h.tell(ax25::C_RR | kP, true, true);
+    check("its RR is the answer to the poll", h.st() == ax25::State::Connected);
+    check("and is not answered in turn", h.air.q.empty());
+    h.a.e.disconnect(0, h.a.now);
+    h.tell(ax25::C_UA | kP, true, true);
+    check("its UA ends the link at once", h.st() == ax25::State::Disconnected);
+}
+
+void testCallAgain() {
+    printf("AX.25 calling again over an old link\n");
+    ax25::Frame f;
+    {
+        Hand h;
+        h.a.now = 1000;
+        h.tell(ax25::C_SABM | kP, true);
+        const uint8_t hi[] = "Main:";
+        h.a.e.write(0, hi, 5);
+        h.wait(100);
+        // Their end lost it. A 2.2 station asks with SABME first.
+        h.tell(ax25::C_SABME | kP, true);
+        check("SABME on a link still held is answered DM", h.saidU(ax25::C_DM));
+        check("and does not end it: the SABM that follows does the reset", h.st() == ax25::State::Connected);
+        h.tell(ax25::C_SABM | kP, true, false, "RELAY");
+        bool ua = false;
+        for (const Air::Pkt& p : h.air.q)
+            if (ax25::decode(p.b.data(), p.b.size(), f) && f.type() == ax25::C_UA && f.ndigi == 1 &&
+                !strcmp(f.digi[0].call, "RELAY")) ua = true;
+        check("a SABM by another path is answered on that path", ua);
+        check("and what they had not acknowledged goes that way too",
+              h.said(f) && f.kind() == ax25::Kind::I && f.ns() == 0 && f.ndigi == 1 && f.infoLen == 5);
+    }
+    {
+        // The board hung up, its DISC was never heard, and they call again.
+        Hand h;
+        h.a.now = 1000;
+        h.tell(ax25::C_SABM | kP, true);
+        h.a.e.disconnect(0, h.a.now);
+        h.tell(ax25::C_SABM | kP, true);
+        check("a SABM while the board is hanging up: DM, and the line is free",
+              h.saidU(ax25::C_DM) && h.st() == ax25::State::Disconnected);
+        h.tell(ax25::C_SABM | kP, true);
+        check("so the next one gets in", h.saidU(ax25::C_UA) && h.st() == ax25::State::Connected);
+    }
+    {
+        // A link being set up again after FRMR, and they leave instead.
+        Hand h;
+        h.a.now = 1000;
+        h.tell(ax25::C_SABM | kP, true);
+        h.tell(ax25::C_FRMR, false);
+        check("FRMR: the board sets the link up again", h.saidU(ax25::C_SABM));
+        h.tell(ax25::C_DISC | kP, true);
+        check("their DISC ends it rather than being called back",
+              h.saidU(ax25::C_UA) && h.st() == ax25::State::Disconnected);
+    }
+}
+
+// accept = false, the radio with no caller lines: every SABM gets DM.
+void testNoLines() {
+    printf("AX.25 taking no calls\n");
+    Hand h;
+    ax25::Config c = h.a.e.config();
+    c.accept = false;
+    ax25::Engine::Hooks k;
+    k.ctx = &h.a; k.send = sSend; k.event = sEvent; k.room = sRoom; k.data = sData;
+    h.a.e.begin(c, k, h.a.conns, 1, h.a.rings, 1024);
+    h.a.now = 1000;
+    h.tell(ax25::C_SABM | kP, true);
+    check("a SABM is answered DM and no link opens",
+          h.saidU(ax25::C_DM) && h.st() == ax25::State::Disconnected && h.a.events.empty());
+}
+
+// A station whose terminal is stopped answers RNR to every poll. The board
+// hanging up on it must still get its line back.
+void testBusyHangup() {
+    printf("AX.25 hanging up on a busy station\n");
+    Hand h;
+    h.a.now = 1000;
+    h.tell(ax25::C_SABM | kP, true);
+    h.tell(ax25::C_RNR, false);
+    const uint8_t bye[] = "IDLE TIMEOUT";
+    h.a.e.write(0, bye, 12);
+    h.a.e.disconnect(0, h.a.now);
+    bool disc = false;
+    uint32_t took = 0;
+    for (; took < 600000 && !disc; took += 100) {
+        h.air.q.clear();
+        h.wait(100);
+        ax25::Frame f;
+        if (!h.said(f)) continue;
+        if (f.kind() == ax25::Kind::S && f.command && f.pf()) h.tell(ax25::C_RNR | kP, false);
+        else if (f.kind() == ax25::Kind::U && f.type() == ax25::C_DISC) disc = true;
+    }
+    check("DISC goes over what is still queued, in about two minutes", disc && took >= 100000 && took < 140000);
+    h.tell(ax25::C_UA | kP, false);
+    check("and the line is free", h.st() == ax25::State::Disconnected);
+}
+
+// A full window at 1200 baud is as long on the air as T1. On a channel that
+// loses nothing, T1 must not run out while the board's own frames are still
+// going out.
+void testAirTime() {
+    printf("AX.25 T1 and the time on the air\n");
+    unsigned polls[2] = { 0, 0 };
+    bool exact = true;
+    for (int with = 0; with < 2; ++with) {
+        Air air;
+        air.us = 6700;
+        Side A, B;
+        setup(A, 0, air, "N0CALL", 4, 128);
+        setup(B, 1, air, "N0CALL-1", 4, 128);
+        ax25::Config c = A.e.config();
+        c.t1Ms = 4000;
+        c.airUs = with ? 6700 : 0;
+        ax25::Engine::Hooks k;
+        k.ctx = &A; k.send = sSend; k.event = sEvent; k.room = sRoom; k.data = sData;
+        A.e.begin(c, k, A.conns, 4, A.rings, 1024);
+        Side* sides[2] = { &A, &B };
+        uint32_t now = 1000;
+        A.now = B.now = now;
+        ax25::Addr bbs;
+        ax25::parseCall("N0CALL", bbs);
+        const uint8_t bc = B.e.connect(bbs, nullptr, 0, now);
+        run(air, sides, now, 3000);
+        const std::string data = pattern(4000, 5);
+        size_t at = 0;
+        for (int r = 0; r < 1200 && B.got[bc].size() < data.size(); ++r) { feed(A, 0, data, at); run(air, sides, now, 100); }
+        exact = exact && B.got[bc] == data;
+        polls[with] = air.polls[0];
+    }
+    check("both ways the bytes arrive", exact);
+    check("without the air time T1 runs out on a clean channel", polls[0] > 0);
+    check("with it, never", polls[1] == 0);
+}
+
+// Resends are counted: HAM shows the figure, and it is how a sysop sees a
+// poor path.
+void testResentCount() {
+    printf("AX.25 resends counted\n");
+    Hand h;
+    h.a.now = 1000;
+    h.tell(ax25::C_SABM | kP, true);
+    const std::string data = pattern(300, 2);
+    h.a.e.write(0, reinterpret_cast<const uint8_t*>(data.data()), data.size());
+    h.wait(100);
+    check("three frames out, none a resend", h.a.e.conn(0).resent == 0 && h.air.iFrames[0] == 3);
+    h.tell(static_cast<uint8_t>((1 << 5) | ax25::C_REJ), false);
+    check("REJ 1: two sent again, and counted", h.a.e.conn(0).resent == 2 && h.air.iFrames[0] == 5);
+}
+
+// Anything at all off the air, for a long time, from several stations, with
+// the owner writing, stalling and hanging up as it likes. No state may be
+// left that the ring does not agree with, and when the air goes quiet every
+// link must end. Run it under ASan and UBSan to get its worth.
+void testFuzz() {
+    printf("AX.25 fuzz\n");
+    int badState = 0, stuck = 0, seeds = 0;
+    uint32_t frames = 0;
+    for (uint32_t seed = 1; seed <= 40; ++seed, ++seeds) {
+        Air air;
+        Side A;
+        setup(A, 0, air, "N0CALL", static_cast<uint8_t>(1 + seed % 7), static_cast<uint16_t>(16 + seed * 6));
+        Rng r(seed * 7919u);
+        A.now = seed * 0x07000000u;            // some of them across the wrap
+        for (int step = 0; step < 6000; ++step) {
+            A.now += r.next() % 400;
+            const unsigned what = r.next() % 100;
+            if (what < 70) {
+                static const uint8_t kU[] = { ax25::C_SABM, ax25::C_SABM, ax25::C_SABME, ax25::C_DISC, ax25::C_DM,
+                                              ax25::C_UA, ax25::C_FRMR, ax25::C_UI, ax25::C_XID, ax25::C_TEST };
+                ax25::Frame f;
+                ax25::parseCall("N0CALL", f.dest);
+                ax25::parseCall("N0CALL", f.src);
+                f.src.ssid = static_cast<uint8_t>(1 + r.next() % 6);
+                f.ndigi = static_cast<uint8_t>(r.next() % 8 ? 0 : r.next() % 9);
+                for (uint8_t d = 0; d < f.ndigi; ++d) { ax25::parseCall("RELAY", f.digi[d]); f.repeated[d] = r.next() % 8 != 0; }
+                f.command = r.next() % 4 != 0;
+                const unsigned k = r.next() % 10;
+                f.ctl = static_cast<uint8_t>(k < 5 ? (r.next() & 0xFE)
+                                           : k < 9 ? ((r.next() & 0xFC) | 1)
+                                                   : (kU[r.next() % sizeof(kU)] | (r.next() & kP)));
+                uint8_t info[300];
+                for (uint8_t& b : info) b = static_cast<uint8_t>(r.next());
+                f.info = info;
+                f.infoLen = static_cast<uint16_t>(r.next() % 257);
+                uint8_t raw[400];
+                size_t n = ax25::encode(f, raw, sizeof(raw));
+                if (r.next() % 10 == 0 && n) raw[r.next() % n] ^= static_cast<uint8_t>(1u << (r.next() % 8));
+                if (r.next() % 20 == 0 && n) n = r.next() % n;
+                // Its own allocation, so one byte read past it is caught.
+                std::vector<uint8_t> tight(raw, raw + n);
+                A.e.receive(tight.data(), tight.size(), A.now);
+                ++frames;
+            } else if (what < 85) {
+                uint8_t b[200];
+                for (uint8_t& c : b) c = static_cast<uint8_t>(r.next());
+                A.e.write(static_cast<uint8_t>(r.next() % 5), b, r.next() % sizeof(b));
+            } else if (what < 87) {
+                A.e.disconnect(static_cast<uint8_t>(r.next() % 5), A.now, r.next() % 2);
+            } else if (what < 90) {
+                A.roomLimit = r.next() % 300;
+            } else {
+                A.e.poll(A.now);
+            }
+            air.q.clear();
+            for (uint8_t i = 0; i < 4; ++i) {
+                const ax25::Conn& c = A.e.conn(i);
+                unsigned cut = 0, sent = 0;
+                for (uint8_t j = 0; j < c.cut; ++j) cut += c.frameLen[(c.va + j) & 7];
+                for (uint8_t j = c.va; j != c.vs; j = (j + 1) & 7) sent += c.frameLen[j];
+                const bool live = c.state == ax25::State::Connected || c.state == ax25::State::TimerRecovery;
+                if (c.held > c.cap || c.head >= c.cap || c.cutBytes > c.held || c.sent > c.cutBytes ||
+                    (live && (cut != c.cutBytes || sent != c.sent)) ||
+                    (c.state == ax25::State::TimerRecovery && !c.t1On) ||
+                    (c.state == ax25::State::Connected && !c.t1On && !c.t3On)) ++badState;
+            }
+        }
+        A.roomLimit = 100000;
+        for (int t = 0; t < 40000; ++t) { A.now += 100; A.e.poll(A.now); air.q.clear(); }
+        for (uint8_t i = 0; i < 4; ++i) if (A.e.busy(i)) ++stuck;
+    }
+    char line[96];
+    snprintf(line, sizeof(line), "%d seeds, %u frames: the window, the ring and the timers always agree", seeds, frames);
+    check(line, badState == 0);
+    check("and once the air is quiet every link ends", stuck == 0);
+    if (badState || stuck) printf("    %d bad states, %d stuck links\n", badState, stuck);
+}
+
 int main() {
     testKiss();
     testFrames();
@@ -755,6 +1045,13 @@ int main() {
     testNotOurs();
     testNrError();
     testGather();
+    testLegacy();
+    testCallAgain();
+    testNoLines();
+    testBusyHangup();
+    testAirTime();
+    testResentCount();
+    testFuzz();
     printf("test_ax25: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
