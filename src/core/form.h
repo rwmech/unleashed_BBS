@@ -67,7 +67,7 @@
 enum FormFlag : uint8_t {
     FF_NONE     = 0,
     FF_MASK     = 1,    // echo '*' (passwords)
-    FF_REQUIRED = 2,    // label marked, owner still validates
+    FF_REQUIRED = 2,    // may not be empty: line mode offers no "- clears"; the owner still validates
     FF_READONLY = 4,    // shown, never focused
     FF_TEXTAREA = 8,    // four 37-column rows under the label (two of 74 at 80)
     FF_YESNO    = 16,   // one letter, Y or N, space toggles
