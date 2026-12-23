@@ -35,6 +35,10 @@ The names the BBS looks for:
 | `motd` | after login (optional) |
 | `busy` | when every node is in use |
 | `goodbye` | at logoff |
+| `closed` | in place of `busy` while the board is closed to callers (optional; the board has built-in words) |
+| `rules` | when a new caller picks `[R]egister`, before the sign-up |
+| `newuser` | once a sign-up is saved |
+| `chatin` `files` `forums` | on the way into `CHAT`, `FILES` and `FORUMS` (all optional) |
 | `codes` | the `CODES` command and `/codes` in the chat room, listing the colour and effect codes a caller can put in a message |
 | `setup` | first-boot setup: after a local caller gives the default sysop password, before `CONFIG staff` opens. What the job is and what comes next |
 | `newsysop` | first-boot setup: after the `CONFIG staff` form, a paged tour of the rest of CONFIG, then the prompt |
