@@ -119,7 +119,7 @@ Said Ear::push(uint8_t c) {
     memmove(tail_, tail_ + 1, sizeof(tail_) - 1);
     tail_[7] = static_cast<char>(c & 0x7F);
     if (!memcmp(tail_ + 4, "cmd:", 4))     return Said::Prompt;
-    if (!memcmp(tail_ + 2, "PRESS ", 6))   return Said::Baud;
+    if (!memcmp(tail_ + 1, "PRESS (", 7))  return Said::Baud;
     if (!memcmp(tail_, "CALLSIGN", 8))     return Said::Call;
     return Said::Nothing;
 }
@@ -142,7 +142,8 @@ namespace {
 //   - XFLOW OFF, because it ships ON: with it a 0x13 in a frame would stop
 //     the TNC's output, and users report it starting the unit's late packets.
 //   - INTFACE KISS only takes hold at the RESET, and is kept over a power
-//     cycle. In KISS nothing is printed, so the last wait is a plain one.
+//     cycle. In KISS nothing is printed, so the last wait is a plain one,
+//     and a prompt heard during it means the unit is not in KISS.
 const Step kKantronics[] = {
     { "\xC0\xFF\xC0",               3, false,   700 },
     { K_STR("\x03\r"),                false,   500 },

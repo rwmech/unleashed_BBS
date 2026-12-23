@@ -728,7 +728,12 @@ void Engine::poll(uint32_t now) {
         if (c.closing) {
             if (c.held != c.closeHeld) { c.closeHeld = c.held; c.closeAt = now; }
             else if (plat::since(now, c.closeAt) >= cfg_.closeMs) {
+                // It has had its two minutes. One more DISC after a first T1,
+                // one T1 at the ceiling, and the line is free: ten tries
+                // would hold it another eight minutes for a station that
+                // has gone.
                 disconnect(i, now, true);
+                c.rc = static_cast<uint8_t>(cfg_.n2 - 1);
                 continue;
             }
         }
