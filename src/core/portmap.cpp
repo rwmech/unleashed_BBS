@@ -317,9 +317,15 @@ bool     g_delete   = false;        // ... or a lifetime 0
 // Not "g_ext is still zero": a router with no lease of its own answers zero
 // for ever, and asking until the answer is non-zero is a packet a pass.
 bool     g_extAsked = false;
-// PORTMAP NOW: ask about the next wanted mapping whether or not it is held.
-// Consumed by due() and cleared by begin().
-bool     g_force    = false;
+// PORTMAP NOW: the slots still owed a question, one bit each, whether or
+// not they are held. Read by due(), and a slot's bit is cleared by begin()
+// when a mapping request for that slot goes out. It was one flag that any
+// exchange spent (1.3.0): on NAT-PMP, where the outside address is a
+// question of its own, NOW could go on the address alone and the mapping
+// was never asked for again, and a board with an SSH port only ever had the
+// telnet one refreshed.
+uint8_t  g_force    = 0;
+constexpr uint8_t kForceAll = static_cast<uint8_t>((1u << kSlots) - 1u);
 // The last exchange was about a mapping rather than the outside address, so
 // the address gets the next one (tick). A hint, not state that can be
 // wrong: a stale one costs one extra address request.
@@ -515,6 +521,10 @@ bool     g_uInSvc  = false;
 // use is a hand-made forward (the code review's second pass; the header's
 // second Honest rule).
 bool     g_uCtlBad = false;
+// What this UPnP exchange found out about a router that DID answer, for
+// giveUp to report instead of "no answer" (1.3.0). NoAnswer while nothing
+// better is known; reset as each exchange starts.
+Why      g_uWhy    = Why::NoAnswer;
 bool     g_uSvcHit = false;         // this service is a WAN connection one
 bool     g_uCtlHit = false;         // and a controlURL has been captured for it
 
@@ -714,7 +724,7 @@ uint8_t due(uint32_t now) {
     for (uint8_t i = 0; i < kSlots; ++i) {
         const Slot& s = g_slot[i];
         if (!(s.flags & F_WANT)) continue;
-        if (g_force || !(s.flags & F_HELD)) return i;
+        if ((g_force & (1u << i)) || !(s.flags & F_HELD)) return i;
         if (plat::since(now, s.grantedAt) / 1000u >= s.lifeSecs / 2u) return i;
     }
     return 0xFF;
@@ -1321,6 +1331,7 @@ size_t buildReq(char* buf, size_t cap) {
         // a working router as absent.
         plat::log("portmap: the router's UPnP control address is too long for a "
                   "request (%d bytes of headers)", h);
+        g_uWhy = Why::BadReply;
         return 0;
     }
     memmove(buf + h, body, static_cast<size_t>(b));
@@ -1445,7 +1456,9 @@ bool begin(uint8_t i, uint8_t ask, bool addrAsk, bool del, uint32_t now) {
     g_addrAsk = addrAsk;
     g_delete  = del;
     g_tries   = 0;
-    g_force   = false;                   // PORTMAP NOW is spent on this ask
+    // PORTMAP NOW is spent by asking for this slot's mapping, and only by that.
+    if (!addrAsk && !del) g_force = static_cast<uint8_t>(g_force & ~(1u << i));
+    g_uWhy    = Why::NoAnswer;
     g_began   = now;
 
     if (ask == kAskUpnp) {
@@ -1562,15 +1575,20 @@ void giveUp(uint32_t now) {
         begin(g_at, kAskUpnp, false, del, now);
         return;
     }
+    // A router that answered UPnP and could not be used is not a router that
+    // said nothing, and the two send a sysop to different places (1.3.0).
+    // The console has already said which, so the line below is only for
+    // silence, where it is true.
+    const Why none = g_ask == kAskUpnp ? g_uWhy : Why::NoAnswer;
     if (g_proto == Proto::Unknown) {
         g_proto = Proto::None;
-        g_why   = Why::NoAnswer;
-        if (wasUnknown)
+        g_why   = none;
+        if (wasUnknown && none == Why::NoAnswer)
             plat::log("portmap: the router answered no PCP or NAT-PMP on port %u and no "
                       "UPnP on port %u; nothing is forwarded",
                       static_cast<unsigned>(gatewayPort()), static_cast<unsigned>(ssdpPort()));
     } else if (!anyHeld()) {
-        g_why = Why::NoAnswer;
+        g_why = none;
     }
     waitFor(now, g_proto == Proto::None ? kRetryMs : kSoonMs);
 }
@@ -1652,9 +1670,9 @@ Why resultWhy(uint16_t code) {
     if (g_ask == kAskPcp) {                     // RFC 6887 section 7.4
         switch (code) {
             case 2:  return Why::Refused;             // NOT_AUTHORIZED
-            case 7:                                   // NETWORK_FAILURE
             case 8:                                   // NO_RESOURCES
-            case 10:                                  // USER_EX_QUOTA
+            case 10: return Why::Full;                // USER_EX_QUOTA
+            case 7:                                   // NETWORK_FAILURE
             // CANNOT_PROVIDE_EXTERNAL: the server has no outside address to
             // give. NOT Why::Carrier, which says "mapped, and that address
             // is your carrier's" and whose advice opens "the mapping
@@ -1673,7 +1691,7 @@ Why resultWhy(uint16_t code) {
             // or another protocol's mapping, on this number. It can clear
             // by itself, so it is asked again in a minute rather than in an
             // hour.
-            case 729: return Why::GatewayBusy;
+            case 729: return Why::Conflict;
             // Everything else from an IGD is a flat no: 402 invalid args,
             // 501 action failed, 606 not authorised, 715 and 716 wildcards,
             // 718 after the alternatives ran out, 724 same ports required,
@@ -1683,8 +1701,8 @@ Why resultWhy(uint16_t code) {
     }
     switch (code) {                             // RFC 6886 section 3.5
         case 2:  return Why::Refused;                 // the user turned the feature off
-        case 3:                                       // the box has no lease of its own
-        case 4:  return Why::GatewayBusy;             // out of resources
+        case 3:  return Why::GatewayBusy;             // the box has no lease of its own
+        case 4:  return Why::Full;                    // out of resources
         default: return Why::Refused;
     }
 }
@@ -1703,8 +1721,8 @@ void refused(uint16_t code, uint32_t now, const char* which) {
     //
     // Its own pair of stamps, which only this function writes. Comparing
     // against g_code did nothing, because both callers set g_code before
-    // calling, so 7, 8, 10 and 11 are all Why::GatewayBusy and three of the
-    // four would have been silent (the review's second pass).
+    // calling, so 7, 8, 10 and 11 (all one reason then) would have had three
+    // of the four silent (the review's second pass).
     if (g_loggedWhy != g_why || g_loggedCode != code) {
         g_loggedWhy  = g_why;
         g_loggedCode = code;
@@ -1942,6 +1960,7 @@ void serviceUpnp(uint32_t now) {
             if (!takeControl()) {
                 plat::log("portmap: the router's UPnP description named a control address "
                           "this board cannot use");
+                g_uWhy = Why::BadReply;
                 giveUp(now);
                 return;
             }
@@ -1958,12 +1977,14 @@ void serviceUpnp(uint32_t now) {
                   "board will not use"
                 : "portmap: the router answered UPnP but its description has no "
                   "port-forwarding service");
+            g_uWhy = g_uCtlBad ? Why::BadReply : Why::NoService;
             giveUp(now);
             return;
         }
         if (g_uRead >= kUpnpMaxXml) {
             plat::log("portmap: the router's UPnP description ran past %lu bytes; giving up",
                       static_cast<unsigned long>(kUpnpMaxXml));
+            g_uWhy = Why::BadReply;
             giveUp(now);
             return;
         }
@@ -2045,7 +2066,7 @@ void service(uint32_t now) {
             if (n < 60) {
                 // Success with no MAP part to read. Not a refusal, so it is
                 // not said as one; nothing is held and it is asked again.
-                g_why = Why::GatewayBusy;
+                g_why = Why::BadReply;
                 ++g_failed;
                 waitFor(now, kSoonMs);
                 plat::log("portmap: PCP answered success in %d bytes, which is too short "
@@ -2346,7 +2367,7 @@ void tick(uint32_t now, uint16_t telnetPort, uint16_t sshPort) {
 // changed something at the provider and want the address read again.
 void askNow() {
     waitFor(plat::millis(), 0);
-    g_force = true;
+    g_force = kForceAll;
     // And the outside address, which on NAT-PMP is a separate question its
     // map reply does not answer: without this, NOW on a held carrier mapping
     // sent one refresh and recomputed the same verdict from the same stale
@@ -2435,6 +2456,10 @@ const char* whyText(const Status& st) {
         case Why::Behind:      return "another router sits in between";
         case Why::NoSocket:    return "no socket was spare; asking again shortly";
         case Why::Lapsed:      return "the mapping ran out and has not come back";
+        case Why::NoService:   return "answered UPnP, but it forwards no ports";
+        case Why::BadReply:    return "answered in a form this board cannot use";
+        case Why::Conflict:    return "another rule in your router has that port";
+        case Why::Full:        return "your router has no room for another mapping";
     }
     return "-";
 }
@@ -2458,8 +2483,8 @@ const char* whatToDo(const Status& st) {
             return "The router understood and said no, which usually means the feature is "
                    "switched off in its menu. Look for UPnP or NAT-PMP there.";
         case Why::GatewayBusy:
-            return "Your router has no outside address of its own, or no room for another "
-                   "mapping. Nothing to do here; it is asked again shortly.";
+            return "Your router has no outside address of its own just now. Nothing to do "
+                   "here; it is asked again shortly.";
         case Why::Carrier:
             return "The mapping worked and it cannot help: that address is your internet "
                    "provider's, not yours, so callers never reach your router at all. Ask "
@@ -2471,6 +2496,21 @@ const char* whatToDo(const Status& st) {
         case Why::Lapsed:
             return "The router granted a mapping and stopped renewing it. PORTMAP NOW asks "
                    "again; if it keeps happening, forward the port by hand.";
+        case Why::NoService:
+            return "Something at your router's address answered UPnP and does not offer to "
+                   "forward ports. Look for UPnP or NAT-PMP in its menu; if there is no "
+                   "such setting, forward the port by hand.";
+        case Why::BadReply:
+            return "Your router answered, and not in a way this board can follow, so its "
+                   "own menu will not cure it. Forward the port by hand. The console says "
+                   "what was wrong.";
+        case Why::Conflict:
+            return "Your router already has a rule of its own for this port, often one made "
+                   "by hand. If that rule points at this board you are done; if not, take "
+                   "it out and PORTMAP NOW asks again.";
+        case Why::Full:
+            return "Your router is holding as many mappings as it will. Take out ones "
+                   "nothing uses, in its menu; it is asked again shortly.";
         case Why::Ok:
             return "This says the router did as it was asked, not that a caller gets "
                    "through. Dial the board from a phone on mobile data to be sure.";
@@ -2486,11 +2526,15 @@ const char* whyShort(const Status& st) {
         case Why::NoNetwork:   return "no address yet";
         case Why::NoAnswer:    return "no answer";
         case Why::Refused:     return "router said no";
-        case Why::GatewayBusy: return "router busy";
+        case Why::GatewayBusy: return "no outside addr";
         case Why::Carrier:     return "carrier address";
         case Why::Behind:      return "another router";
         case Why::NoSocket:    return "no socket spare";
         case Why::Lapsed:      return "ran out";
+        case Why::NoService:   return "no UPnP service";
+        case Why::BadReply:    return "unusable answer";
+        case Why::Conflict:    return "port in use";
+        case Why::Full:        return "router full";
     }
     return "-";
 }

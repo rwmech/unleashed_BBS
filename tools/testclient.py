@@ -13048,6 +13048,74 @@ def test_portmap_now():
     return check("PORTMAP NOW", ok)
 
 
+def test_portmap_now_both():
+    """PORTMAP NOW on NAT-PMP asks for the mapping AND the address (1.3.0).
+
+    They are two questions there, and NOW was one flag that whichever went
+    first spent. After a renewal the address goes first, so NOW read the
+    address again and never asked for the mapping. A 40 second lease puts a
+    renewal at 20, and NOW follows straight after it, so the next renewal is
+    far enough off that a second MAP can only be NOW's own."""
+    print("Port map: PORTMAP NOW on NAT-PMP asks both questions")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    port, udp = PORT + 4540, PORT + 4544
+    tmp, bproc, rproc, rlog = portmap_board(port, udp, proto="natpmp",
+                                            extra=("--max-life", "40"))
+    ok = True
+    try:
+        ok &= check("a mapping is held", portmap_wait(rlog, "for 40 s", 25))
+        s, on = copy_sysop("PmBoth", port)
+        ok &= check("elevated", on)
+        line = f"NAT-PMP map port {port} "
+        have = router_log(rlog).count(line)
+        ok &= check(f"it is renewed (had {have})",
+                    portmap_count(rlog, line, have + 1, board_secs(30)))
+        maps  = router_log(rlog).count(line)
+        addrs = router_log(rlog).count("NAT-PMP public address")
+        s.buf.clear()
+        s.send(b"portmap now\r")
+        ok &= check("NOW reads the outside address again",
+                    portmap_count(rlog, "NAT-PMP public address", addrs + 1, board_secs(8)))
+        ok &= check(f"and asks for the mapping again as well (had {maps})",
+                    portmap_count(rlog, line, maps + 1, board_secs(8)))
+        s.close()
+    finally:
+        router_stop(rproc, rlog)
+        stop_copy(bproc, tmp)
+    return check("PORTMAP NOW asks both", ok)
+
+
+def test_portmap_full():
+    """A router out of room says that, not that it has no address (1.3.0).
+
+    NAT-PMP's result 4 and PCP's 8 are "no resources". Both were given the
+    words for a router with no address of its own, over an outside address
+    the same page printed. Refused in both protocols' own numbers."""
+    print("Port map: a router with no room for another mapping")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    ok = True
+    for proto, code, port, udp in (("natpmp", 4, PORT + 4541, PORT + 4545),
+                                   ("pcp",    8, PORT + 4542, PORT + 4546)):
+        tmp, bproc, rproc, rlog = portmap_board(port, udp, proto=proto, fault="full")
+        try:
+            ok &= check(f"{proto}: refused with {code}",
+                        f"refused port {port}, result {code}" in
+                        copy_log(tmp, "refused port", board_secs(30)))
+            s, text = portmap_page(port, "PmFull")
+            ok &= check(f"{proto}: PORTMAP says it has no room",
+                        "no room for another mapping" in text
+                        and "address of its own" not in text)
+            s.close()
+        finally:
+            router_stop(rproc, rlog)
+            stop_copy(bproc, tmp)
+    return check("a full router", ok)
+
+
 def test_portmap_ssh_and_backup():
     """Both caller ports are mapped, and the backup window's never is (1.2.2).
 
@@ -13464,6 +13532,10 @@ def test_portmap_upnp_nosvc():
                     "/ctl/CommonIfCfg" not in router_log(rlog)
                     and "/ctl/L3F" not in router_log(rlog))
         s, text = portmap_page(port, "PmNoSvc")
+        # 1.3.0: the sysop's page said "no answer" about a router that had
+        # answered, while the console knew better.
+        ok &= check("PORTMAP says it answered and forwards nothing",
+                    "it forwards no ports" in text and "no answer" not in text)
         ok &= check("nothing is claimed as mapped", "mapped" not in text.lower())
         s.close()
     finally:
@@ -13509,6 +13581,8 @@ def test_portmap_upnp_ctl_crlf():
                     "/ctl/Evil" not in rl)
         ok &= check("and no action was posted at all", "HTTP POST" not in rl)
         s, text = portmap_page(port, "PmCrlf")
+        ok &= check("PORTMAP says the answer could not be used",
+                    "a form this board cannot use" in text and "no answer" not in text)
         ok &= check("nothing is claimed as mapped", "mapped" not in text.lower())
         s.close()
     finally:
@@ -13846,6 +13920,11 @@ def test_portmap_upnp_busy():
                     f"UPnP refused port {port}, result 729" in
                     copy_log(tmp, "UPnP refused port", board_secs(30)))
         s, text = portmap_page(port, "PmUBusy")
+        # 1.3.0: this read "your router has no address of its own", which is
+        # a different trouble with a different cure.
+        ok &= check("PORTMAP says another rule in the router has the port",
+                    "another rule in your router" in text
+                    and "address of its own" not in text)
         ok &= check("nothing is claimed as mapped", "mapped" not in text.lower())
         s.close()
     finally:
@@ -13941,7 +14020,7 @@ def test_portmap_upnp_huge_description():
     try:
         ok &= check("the description was fetched",
                     portmap_wait(rlog, "HTTP GET /rootDesc.xml", board_secs(30)))
-        copy_log(tmp, "no PCP or NAT-PMP", board_secs(35))
+        copy_log(tmp, "ran past", board_secs(20))
         ok &= check("no action was ever posted",
                     "HTTP POST" not in router_log(rlog))
         s, text = portmap_page(port, "PmHuge")
@@ -17834,6 +17913,120 @@ def test_announce_reliable():
         stop_copy(proc, tmp)
         d.close()
     return ok
+
+
+def test_announce_answers():
+    """What a directory's answers leave behind (1.3.0).
+
+    A board whose DNS comes back posts in the very next round: it used to
+    give that round up on the lookup it had already failed, and wait out one
+    more back-off. And a 429, which carries no listing state, leaves the
+    state the last answer gave: clearing it made one post sent too soon read
+    as a listing lost, on ANNOUNCE and on a display's tower."""
+    print("Directory: a name that comes back, and a 429")
+    if HOST not in ("127.0.0.1", "localhost") or not PASSWORD:
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    port, dport = PORT + 4548, PORT + 4549
+    d = NudgeDirectory(dport)
+    tmp = copy_data()
+    cfg = tmp / "data" / "user" / "system.cfg"
+    cfg.write_text(cfg_with(cfg.read_text(), {
+        ("plugin:announce", "servers"): f"http://localhost:{dport}/announce",
+        ("plugin:announce", "interval"): "60",
+        ("plugin:announce", "nudge_seconds"): "0",
+        ("plugin:announce", "interval_ms_test"): "6000",
+        ("plugin:announce", "token"): DIRECTORY_TOKEN}))
+    (tmp / "data" / "hostio.txt").write_text("0 0 nodns\n")
+    proc = start_copy(tmp, (str(port),), {})
+    ok = True
+    s = None
+    lost = "announce: localhost: cannot find localhost"
+    try:
+        copy_log(tmp, lost, 15)
+        hostio_clear(tmp / "data")
+        had = copy_text(tmp).count(lost)
+        first = d.wait_post(0, 25)
+        ok &= check("posting starts once the name resolves", first is not None)
+        ok &= check(f"in the next round, not the one after ({had} given up before, "
+                    f"{copy_text(tmp).count(lost)} in all)",
+                    had == 1 and copy_text(tmp).count(lost) == 1)
+
+        s, on = copy_sysop("AnnAns", port)
+        ok &= check("elevated", on)
+        d.refuse = 1
+        t = time.time()
+        ok &= check("a post is refused with 429", d.wait_post(t, 20, status=429) is not None)
+        # The board has read it, not only been sent it.
+        copy_log(tmp, "announce: localhost: too often", 6)
+        s.buf.clear()
+        s.send(b"announce\r")
+        s.wait_for(b"Last sent", 8)
+        s.pump(0.5)
+        text = plain(s.buf).decode(errors="replace")
+        ok &= check("ANNOUNCE says the post was too soon", "too often" in text)
+        ok &= check("and still says the board is online",
+                    re.search(r"^online", text, re.M) is not None)
+    finally:
+        if s:
+            s.close()
+        stop_copy(proc, tmp)
+        d.close()
+    return check("what an answer leaves behind", ok)
+
+
+def test_busy_words_arrive():
+    """A caller past the last line is told BUSY, and hung up on, not reset
+    (1.3.0).
+
+    A terminal that speaks first (PuTTY sends its telnet options at once) had
+    its bytes sitting unread when the board closed, and closing on unread
+    input is a reset, which can take the words with it. The board is stopped
+    while the caller connects and speaks, so the bytes are always there first."""
+    print("Busy: the words arrive whole")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    import signal as _sig
+    port = PORT + 4552
+    tmp = copy_data()
+    proc = start_copy(tmp, (str(port),), {})
+    held = []
+    ok = True
+    try:
+        copy_log(tmp, f"listening on {port},", 10)
+        pid = board_pid(tmp)
+        for _ in range(config_num("BBS_MAX_NODES", 10) + 1):   # every line, and the busy one
+            held.append(socket.create_connection(("127.0.0.1", port), 5))
+            time.sleep(0.1)
+        os.kill(pid, _sig.SIGSTOP)
+        try:
+            c = socket.create_connection(("127.0.0.1", port), 5)
+            held.append(c)
+            c.sendall(b"\xff\xfb\x1f\xff\xfb\x20\xff\xfb\x18")
+            time.sleep(0.2)
+        finally:
+            os.kill(pid, _sig.SIGCONT)
+        c.settimeout(5)
+        got, end = b"", "nothing"
+        try:
+            while True:
+                more = c.recv(256)
+                if not more:
+                    end = "hung up"
+                    break
+                got += more
+        except ConnectionResetError:
+            end = "reset"
+        except socket.timeout:
+            end = "left waiting"
+        ok &= check("BUSY is said", b"BUSY" in got)
+        ok &= check(f"and the call ends cleanly ({end})", end == "hung up")
+    finally:
+        for h in held:
+            h.close()
+        stop_copy(proc, tmp)
+    return check("BUSY arrives", ok)
 
 
 # ---------------------------------------------------------------------------
@@ -25339,7 +25532,7 @@ ORDER_NAMES = [
     "test_user_admin", "test_guest",
     "test_privacy", "test_plugins", "test_about", "test_announce", "test_announce_closed",
     "test_announce_join_prompt", "test_announce_join_in_flight", "test_announce_join_refused",
-    "test_announce_reliable", "test_sockets_failure_paths",
+    "test_announce_reliable", "test_announce_answers", "test_busy_words_arrive", "test_sockets_failure_paths",
     "test_announce_badges", "test_announce_directory",
     "test_chat", "test_room_commands", "test_room_new_commands", "test_room_private", "test_room_quit_logoff",
     "test_room_time_staff_only", "test_time_warn_in_plugins", "test_bell", "test_codes_in_messages", "test_fx_codes", "test_room_narrow_effects",
@@ -25394,7 +25587,7 @@ ORDER_NAMES = [
     "test_portmap_deaf", "test_portmap_refused", "test_portmap_carrier",
     "test_portmap_noaddr", "test_portmap_otherport", "test_portmap_lapse_keeps_port", "test_portmap_stranger",
     "test_portmap_renew", "test_portmap_reboot", "test_portmap_toggle",
-    "test_portmap_now", "test_portmap_ssh_and_backup", "test_portmap_rows",
+    "test_portmap_now", "test_portmap_now_both", "test_portmap_full", "test_portmap_ssh_and_backup", "test_portmap_rows",
     "test_portmap_rows_narrow", "test_portmap_no_lag",
     # UPnP IGD (1.2.2-portmap.3), the third protocol. Each one runs a
     # stand-in UPnP router and a board copy of its own; the two

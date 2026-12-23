@@ -187,6 +187,11 @@
 #if CONFIG_LWIP_TCP_ACCEPTMBOX_SIZE < 8
 #error "the accept queue in sdkconfig.defaults was not applied: delete sdkconfig.<env> and build again"
 #endif
+// And for the out-of-order queue (1.3.0): 0 is no limit, which lets one
+// connection hold every Wi-Fi receive buffer.
+#if CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS == 0
+#error "the out-of-order limit in sdkconfig.defaults was not applied: delete sdkconfig.<env> and build again"
+#endif
 // The VFS table (1.2.1): 12 on every S3, from sdkconfig.defaults.esp32s3.
 // With SSH and a card mounted an S3 fills the IDF's default 8, and a card
 // that is the ninth user fails to mount as ESP_ERR_NO_MEM. A stale

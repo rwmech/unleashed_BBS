@@ -113,3 +113,13 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # esp32s3 build, and board.h refuses an S3 image built without it. 4 bytes a
 # slot of static DRAM.
 CONFIG_VFS_MAX_COUNT=12
+
+# mDNS above the SSH task (1.3.0). mDNS queues up to 16 received packets, each
+# holding one of the 16 Wi-Fi receive buffers until its task has read it. At
+# the default priority 1 it sat under the SSH task (2) on the same core, so
+# while SSH worked through key exchanges (one address after another trying
+# passwords on a listed board) mDNS did not run, and an ordinary network's
+# mDNS chatter could fill the queue and leave the radio nothing to receive
+# into. It works for well under a millisecond a packet, on core 0, so the
+# callers' loop never sees it. S3 only: no other board has the SSH task.
+CONFIG_MDNS_TASK_PRIORITY=3
