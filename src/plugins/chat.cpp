@@ -531,6 +531,7 @@ bool mailBusy(const Session& s);
 bool writeBegin(Bbs& b, Session& s, const char* to, int16_t dropIdx);
 void wipeInput(Session& s);
 void restoreInput(Session& s);
+void voteForget(uint8_t id);
 
 // joined: owns the keys AND is actually in the room. A caller who typed
 // MAIL at the shell has been handed to this plugin so it can read single
@@ -882,6 +883,18 @@ void flush(Session& s) {
     if (s.ownerData >= g_seq) return;
     if (s.tl.freeBytes() < 256) return;                      // slow line: next time
     const bool priv = inPrivate(s);
+    // Lines the ring lost before this caller could be shown them: reading
+    // mail in a busy room, or a line too slow to keep up. Said, not skipped
+    // in silence. In private mode privateEnd counts them.
+    uint32_t lost = 0;
+    auto sayLost = [&]() {
+        if (!lost || priv) return;
+        char buf[48];
+        snprintf(buf, sizeof(buf), "%lu line%s went by unseen.",
+                 static_cast<unsigned long>(lost), lost == 1 ? "" : "s");
+        lost = 0;
+        tell(s, g_cRoom, buf);
+    };
     while (s.ownerData < g_seq) {
         // Room checked per line, not once (1.1.2): put() is all or nothing,
         // so a line that did not fit was lost with its place already moved
@@ -889,11 +902,13 @@ void flush(Session& s) {
         if (s.tl.freeBytes() < 256) break;
         const char* line = lineAt(s.ownerData);
         ++s.ownerData;
-        if (!line) continue;                                 // older than the buffer
+        if (!line) { ++lost; continue; }                     // older than the buffer
         if (squelched(s, line)) continue;                    // hidden by /sq
         if (priv && !aboutUs(s, line)) continue;             // held: /sh has it
+        sayLost();
         showLine(s, line, false);
     }
+    sayLost();
 }
 
 // privateBegin: into the room's private mode with node `with`, or on to
@@ -1033,6 +1048,16 @@ void post(const char* text, const Session* from) {
 // seen: what the outside can see (1.3.0). LURK clears visible as well, so
 // visible alone would do; lurk is asked too so the two cannot drift.
 bool seen(const Session& s) { return s.visible && !s.lurk; }
+
+// reach: the caller on node id, as s may name them in a room command. One who
+// is hidden is nobody (1.3.0), in the same words as an empty node: "/p s hi"
+// answered "sent" while /s said nobody was there. Staff reach everybody, and
+// so does whoever a hidden one is talking to, so they can answer.
+Session* reach(const Session& s, uint8_t id) {
+    Session* o = inRoom(id);
+    if (!o || o == &s || s.perms || seen(*o) || g_sticky[slotOf(*o)] == s.id) return o;
+    return nullptr;
+}
 
 // roomCount: the room as `me` sees it. Others who are invisible are not
 // counted (1.3.0), or "3 here" over a list of two would give a lurker away;
@@ -1287,6 +1312,10 @@ bool mailRewrite(int16_t dropIdx, const MailRec* add, uint32_t nowEpoch,
     if (fclose(out) != 0) { remove(tmp); return false; }   // FAT says "full" here
     if (!mailReplace(tmp, path)) return false;
     for (auto& held : g_mailIdx)
+        if (held >= 0 && held < kMailSlots) held = moved[held];
+    // And the message a reply in the editor is answering, or sending it would
+    // retire whichever message had moved into that place: somebody else's mail.
+    for (auto& held : g_writeDrop)
         if (held >= 0 && held < kMailSlots) held = moved[held];
     mailIndex();
     return true;
@@ -1994,6 +2023,7 @@ void leave(Session& s, const char* why) {
     const bool tell = g_shown[slotOf(s)] == 1;
     g_shown[slotOf(s)] = 0xFF;
     if (tell) post(line, &s);
+    voteForget(s.id);
     partnerGone(s.id);                                       // and anyone talking only to them is let back
 }
 
@@ -2257,7 +2287,9 @@ struct Counter { uint8_t n; uint8_t staff; };
 
 void countRoom(void* ctx, Session& s) {
     Counter* c = static_cast<Counter*>(ctx);
-    if (!Bbs::instance().owns(s, g_index)) return;
+    // The room as /s shows it (1.3.0): owns() counted a caller reading mail at
+    // the shell, and a hidden sysop, who "Staff are here" gave away.
+    if (!joined(s) || !seen(s)) return;
     ++c->n;
     if (s.perms) ++c->staff;
 }
@@ -2302,9 +2334,12 @@ void kickFromRoom(Session& target, const char* by, const char* why) {
         target.term.nl(target.tl);
     }
     g_sticky[slotOf(target)] = 0xFF;                   // as leave() does (1.1.1)
+    const bool told = g_shown[slotOf(target)] == 1;    // and only of somebody they saw (1.3.0)
+    g_shown[slotOf(target)] = 0xFF;
     Bbs::instance().release(target);
     snprintf(line, sizeof(line), "*** %.28s was removed by %.16s", who, by);
-    notice(line, &target);
+    if (told) notice(line, &target);
+    voteForget(target.id);
     partnerGone(target.id);
     plat::log("chat: %s removed %s%s%s", by, target.user, why && *why ? " - " : "", why ? why : "");
 }
@@ -2321,6 +2356,14 @@ void voteClose(const char* how) {
     g_voteMask   = 0;
     g_voteEnds   = 0;
     notice(line, nullptr);
+}
+
+// voteForget: node id has left the room, or somebody new is on it. A vote on
+// them ends, and the vote they cast goes with them: it is kept by node, and
+// the next caller on that node was told they had voted already.
+void voteForget(uint8_t id) {
+    if (id < kSlots) g_voteMask = static_cast<uint16_t>(g_voteMask & ~(1u << id));
+    if (g_voteTarget == id) voteClose("ended, they left");
 }
 
 uint8_t votesNeeded(uint8_t inRoomCount) {
@@ -2345,7 +2388,7 @@ void voteKick(Session& s, const char* arg, uint32_t now) {
         armInput(s);
         return;
     }
-    Session* target = id == 0xFF ? nullptr : inRoom(id);
+    Session* target = id == 0xFF ? nullptr : reach(s, id);
     if (g_voteTarget != 0xFF) target = inRoom(g_voteTarget);        // a vote is already running
     if (!target || target == &s) {
         tell(s, Color::LightRed, "/vk n, where n is the node to vote on.");
@@ -2464,8 +2507,11 @@ bool roomCommand(Session& s, const char* p, uint32_t now) {
         wipeInput(s);
         if (g_shown[slotOf(s)] == 1) post(bye, &s);         // a lurker leaves quietly (1.3.0)
         g_shown[slotOf(s)] = 0xFF;
+        g_sticky[slotOf(s)] = 0xFF;
         Bbs::instance().logoff(s, now);
         Bbs::instance().release(s);
+        voteForget(s.id);
+        partnerGone(s.id);                                  // now, not when the send-off is over
         return true;
     }
     if (is("/s") || is("/w") || is("/who"))  { who(s); return true; }
@@ -2566,7 +2612,8 @@ bool roomCommand(Session& s, const char* p, uint32_t now) {
             g_away[slot][0] = '\0';
             snprintf(line, sizeof(line), "*** %.28s is back", me);
         }
-        notice(line, nullptr);
+        if (g_shown[slot] == 1) notice(line, nullptr);
+        else                    showLine(s, line, false);   // hidden: the room sees nobody (1.3.0)
         flush(s);
         armInput(s);
         return true;
@@ -2615,7 +2662,7 @@ bool roomCommand(Session& s, const char* p, uint32_t now) {
                 if (inPrivate(s)) privateEnd(s, nullptr);
                 else              tell(s, g_cPriv, "Back to the room.");
             } else {
-                Session* to = inRoom(sid);
+                Session* to = reach(s, sid);
                 if (!to || to == &s) {
                     tell(s, Color::LightRed, "Nobody on that node.");
                 } else {
@@ -2640,7 +2687,7 @@ bool roomCommand(Session& s, const char* p, uint32_t now) {
     if (is("/p") || is("/pm") || is("/msg")) {
         const char* rest = nullptr;
         uint8_t id = parseNode(arg, &rest);
-        Session* to = id == 0xFF ? nullptr : inRoom(id);
+        Session* to = id == 0xFF ? nullptr : reach(s, id);
         wipeInput(s);
         if (!to || to == &s || !rest || !*rest) {
             tell(s, Color::LightRed, "/p n text, to somebody in the room.");
@@ -2719,6 +2766,7 @@ bool roomCommand(Session& s, const char* p, uint32_t now) {
         wipeInput(s);
         long want = arg && *arg ? strtol(arg, nullptr, 10) : 20;
         if (want < 1) want = 20;
+        if (want > kHistCeil) want = kHistCeil;           // 65536 wrapped to "nothing said yet"
         uint16_t show = static_cast<uint16_t>(want);
         if (show > g_histCount) show = g_histCount;
         if (!show) {
@@ -3138,6 +3186,7 @@ bool writeBegin(Bbs& b, Session& s, const char* to, int16_t dropIdx) {
         return false;
     }
     g_writeRoom[slot] = room;
+    g_mailRoom[slot]  = room;                // joined() asks this: not the last message's answer
     g_writeDrop[slot] = dropIdx;
     snprintf(g_writeTo[slot], sizeof(g_writeTo[0]), "%s", to);
     compose::begin(g_writeCo[slot], s.compose, kMailChars, kWriteRows);
@@ -3194,9 +3243,14 @@ void writeFinish(Session& s, bool send) {
     s.term.nl(s.tl);
     if (!send || !g_writeCo[slot].len) {
         tell(s, Color::Grey, "Nothing sent.");
-    } else if (mailSend(s, g_writeTo[slot], s.compose, drop)) {
-        // mailSend says what happened, including a refusal a sender can act
-        // on, so nothing is printed here on success.
+    } else if (!mailSend(s, g_writeTo[slot], s.compose, drop)) {
+        // Refused (their box is full, say), and mailSend has said why. What
+        // was written is still in the editor: throwing it away here lost a
+        // whole message to a reason that may be gone in a minute (1.3.0).
+        g_mailMode[slot] = MM_WRITE;
+        tell(s, Color::Grey, "/s tries again, /a throws it away.");
+        writePrompt(s);
+        return;
     }
     s.compose[0] = '\0';
     g_writeTo[slot][0]   = '\0';
@@ -3206,11 +3260,13 @@ void writeFinish(Session& s, bool send) {
         mailBoxDraw(s, false);
         return;
     }
-    if (g_writeRoom[slot]) {
+    const bool room = g_writeRoom[slot];
+    mailForget(slot);
+    if (room) {
+        flush(s);                          // what the room said while they wrote
         armInput(s);                       // they were in the room already
     } else {
-        Bbs::instance().release(s);        // borrowed for the editor only
-        Bbs::instance().prompt(s);
+        Bbs::instance().release(s);        // borrowed for the editor only: draws the prompt
     }
 }
 
@@ -3489,12 +3545,23 @@ void onRename(const char* oldHandle, const char* newHandle) {
 }
 
 void onLogin(Session& s) {
+    // Nobody inherits a squelch or a vote by the node they land on. onLogoff
+    // clears both for a caller who hangs up; one who moved to the sysop node
+    // never logged off this one, and /sq takes a node with nobody on it.
+    const uint8_t slot = slotOf(s);
+    for (uint8_t i = 0; i < kSlots; ++i)
+        g_squelch[i] = static_cast<uint16_t>(g_squelch[i] & ~(1u << slot));
+    voteForget(slot);
     mailWaiting(s);
 }
 
 void onLogoff(Session& s) {
     uint8_t slot = slotOf(s);
-    bool wasIn = joined(s);                 // asked before the mail state is cleared
+    // In the room, or cut off in it: a KICK, a time or idle limit and SHUTDOWN
+    // have already taken the session out of SState::Plugin, so joined() says
+    // no and the room was never told they had gone (1.3.0). g_shown is what
+    // the room was last told, and every way out of it writes 0xFF there.
+    bool wasIn = joined(s) || g_shown[slot] != 0xFF;   // asked before the mail state is cleared
     mailForget(slot);
     g_squelch[slot] = 0;
     g_away[slot][0] = '\0';
@@ -3503,7 +3570,7 @@ void onLogoff(Session& s) {
     g_sticky[slot]   = 0xFF;                // nor a private conversation (1.1.1)
     for (uint8_t i = 0; i < kSlots; ++i)                    // nobody inherits a squelch
         g_squelch[i] = static_cast<uint16_t>(g_squelch[i] & ~(1u << slot));
-    if (g_voteTarget == s.id) voteClose("ended, they left");
+    voteForget(s.id);
     if (!wasIn) {                           // reading mail at the shell is not the room
         partnerGone(s.id);
         return;

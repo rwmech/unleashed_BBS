@@ -869,7 +869,11 @@ private:
     bool offerSysop(Session& s);
     void askSysop(Session& s);
     void onSysopPassword(Session& s, uint32_t now);
-    void saveCallStats(Session& s, uint32_t now);
+    void saveCallStats(Session& s, uint32_t now, uint32_t secs);
+    // logCall (1.3.0): a call into the log and the account's figures, at a
+    // hang-up and, exactly the same, when staff go hidden (seenChanged).
+    // hidden: the part spent hidden, which only staff are shown.
+    void logCall(Session& s, uint32_t now, bool hidden);
     uint16_t dayMinutesUsed(const char* handle, uint32_t now);
 
     // -- accounts and forms (bbs_users.cpp) -----------------------------------

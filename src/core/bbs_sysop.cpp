@@ -125,6 +125,14 @@ void Bbs::seenChanged(Session& s, bool was) {
     if (now == was) return;
     if (s.loggedIn && (s.role == Role::Caller || s.role == Role::Sysop)) {
         char msg[BBS_USER_MAX + 32];
+        // The call log follows what everybody is told (logCall): the call
+        // ends here as a hang-up's does, and SHOW starts another. A hidden
+        // part under a minute is not worth one of the log's fifty places.
+        const uint32_t ms = plat::millis();
+        const uint32_t e  = clk::epoch();
+        if (!now) logCall(s, ms, false);
+        else if (s.loginEpoch && e >= s.loginEpoch + 60u) logCall(s, ms, true);
+        s.loginEpoch = e;
         if (now) {
             arrivalText(s, msg, sizeof(msg));
             noticeAll(s, msg, BusKind::Arrival);
@@ -143,7 +151,10 @@ void Bbs::arrivalText(const Session& s, char* out, size_t n) {
     snprintf(out, n, "*** %s is on node %s", s.user, nodeName(s).t);
 }
 
+// Off the sysop node it names no node: callers saw them arrive on a caller's
+// line, and "left node S" is a line nobody was ever told had anybody on it.
 void Bbs::leaveText(const Session& s, char* out, size_t n) {
+    if (s.role == Role::Sysop) { snprintf(out, n, "*** %s logged off", s.user); return; }
     snprintf(out, n, "*** %s left node %s", s.user, nodeName(s).t);
 }
 
@@ -682,11 +693,16 @@ void Bbs::cmdKick(Session& s, const char* arg, uint32_t now) {
     if (msg && *msg) snprintf(text, sizeof(text), "Disconnected by sysop: %s", msg);
     else             snprintf(text, sizeof(text), "Disconnected by sysop.");
     NodeStr c = nodeName(*o);
-    plat::log("bbs: sysop kicked node %s (%s, %s)", c.t, o->user, o->ip);
+    // Who did it as well as to whom: a caller cut off with nobody owning up
+    // to it could not be explained from the log.
+    plat::log("bbs: %s (node %s) kicked node %s (%s, %s)", s.user, nodeName(s).t, c.t, o->user, o->ip);
     hangup(*o, text, now);
 
-    char buf[32];
-    snprintf(buf, sizeof(buf), "Node %s disconnected.", c.t);
+    // The handle where it fits: a node number is whoever is on it by now.
+    char buf[32 + BBS_USER_MAX];
+    int n = snprintf(buf, sizeof(buf), "Node %s disconnected.", c.t);
+    if (o->user[0] && n + 3 + strlen(o->user) <= rowWidth(s))
+        snprintf(buf + n, sizeof(buf) - static_cast<size_t>(n), " (%s)", o->user);
     say(t, tl, Color::LightGreen, buf);
 }
 
