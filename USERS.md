@@ -141,7 +141,7 @@ way: four rows of 37 at 40, two of 74 at 80.
 | ESC or Ctrl-C (C64: left-arrow, RUN/STOP) | cancel, nothing is saved |
 | Y / N / Space | set a yes/no field (Locked) |
 
-Plain ASCII terminals get one line per field instead, with the 80 column labels. Enter on an empty line keeps the value shown in brackets (up to 60 characters of it), and the last question is `Save (Y/n)?`. A password that is already set shows as `[set, - clears]`: typing a single `-` empties it, which is how an open Wi-Fi network is chosen in `CONFIG network` (1.1.0).
+Plain ASCII terminals get one line per field instead, with the 80 column labels. Enter on an empty line keeps the value shown in brackets (as much of it as fits on the line), and the last question is `Save (Y/n)?`. From 1.3.0 a row that may be left empty says so beside its value, `Phone [555 0100, - clears]:`, and typing a single `-` empties it. A password that is already set shows as `[set, - clears]`: typing a single `-` empties it, which is how an open Wi-Fi network is chosen in `CONFIG network` (1.1.0).
 
 If a value is wrong, the form beeps, names the problem and puts you back on that field.
 

@@ -4190,7 +4190,7 @@ def test_config_cycle_numbers():
     txt = "\n".join(rows)
     ok &= check("the zones are listed by number", "8 US Central (Chicago)" in txt and "35 Custom" in txt)
     ok &= check("and the string follows the zone picked by number",
-                "POSIX TZ string [CST6CDT,M3.2.0,M11.1.0]" in txt)
+                "POSIX TZ string [CST6CDT,M3.2.0,M11.1.0, - clears]" in txt)
     ok &= check("which saves", got == 0 and (cfg_line("tz") or "").endswith("= CST6CDT,M3.2.0,M11.1.0"))
     c.buf.clear()
     c.send(b"config board\r")
@@ -24464,7 +24464,8 @@ ORDER_NAMES = [
     "test_boot_notices", "test_dash_opens_nothing",
     "test_config_pin_exists", "test_user_admin_retire",
     # The forms at 80 columns and CONFIG's rows (1.1.0, FORMS lane).
-    "test_forms_wide", "test_forms_narrow", "test_forms_ascii_wide", "test_whois_wide",
+    "test_forms_wide", "test_forms_narrow", "test_forms_ascii_wide", "test_config_list_pages",
+    "test_forms_line_clear", "test_forms_resized", "test_forms_micro", "test_whois_wide",
     "test_config_serial_rows", "test_config_chat_colours", "test_config_announce_desc",
     "test_config_pin_holders", "test_config_forums_grow", "test_config_warn_levels",
     "test_ham_guest", "test_ham_login", "test_ham_wrong", "test_ham_hangup_strikes",
@@ -26136,8 +26137,8 @@ def test_forms_ascii_wide():
     c.wait_for(b"Plugin enabled", 5)
     enter_until(b"Directory URLs [")
     c.pump(0.3)
-    ok &= check("a value up to 60 characters shows whole",
-                re.search(rb"Directory URLs \[http://127\.0\.0\.1:\d+/announce\]: ", c.buf) is not None)
+    ok &= check("a value that fits the line shows whole, and says how to clear it",
+                re.search(rb"Directory URLs \[http://127\.0\.0\.1:\d+/announce, - clears\]: ", c.buf) is not None)
     enter_until(b"Save (Y/n)?")
     c.send(b"n")
     c.pump(0.5)
@@ -26171,6 +26172,248 @@ def test_forms_ascii_wide():
     time.sleep(0.5)
     ok &= check("the test board's password is back",
                 (cfg_line("wifi_password") or "").endswith("= pa#ss word1"))
+    return ok
+
+
+def test_config_list_pages():
+    """CONFIG's page list pages at 40 columns rather than scrolling off (1.3.0).
+
+    At 40 the list is one column: the title, the core pages, every plugin,
+    the key and the footer, more rows than a 24 row terminal or a C64 has,
+    printed in one go, so the title and the first pages were gone before
+    anybody could read them. Proved on the parent: there is no [More] on
+    either, and the ANSI list is one screen of more than 24 rows.
+    """
+    print("CONFIG's page list at 40 columns, a screen at a time")
+    if not PASSWORD or HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    names = {"board", "theme", "sats", "chat", "sd"}
+    ok = True
+
+    def walk(c, what, more, prompt, go):
+        """Page through with Y, and say (rows per screen, all the text)."""
+        c.buf.clear()
+        c.send(go(b"config") + b"\r")
+        screens, start = [], 0
+        for _ in range(8):
+            at = wait_any(c, [more, prompt], 6)
+            c.pump(0.3)
+            seen = bytes(c.buf)
+            screens.append(seen[start:].count(b"\r"))
+            start = len(seen)
+            if seen.rstrip().endswith(prompt) or at < 0:
+                break
+            if not seen.endswith(more) and more not in seen[-40:]:
+                break
+            c.send(go(b"y"))
+            c.pump(0.4)
+        return screens, bytes(c.buf)
+
+    s = cfg_sysop40("ListPage40")
+    screens, raw = walk(s, "ANSI", b"[More]", b"Sysop\x1b", lambda b: b)
+    lines = render_lines(raw, 80)
+    found = {m.group(1) for ln in lines for m in [re.match(r"^[ \-!]([a-z0-9]+)\s+\S", ln)] if m}
+    ok &= check("ANSI at 40: more than one screen", len(screens) >= 2)
+    ok &= check("none of them over 24 rows", bool(screens) and max(screens) <= 24)
+    ok &= check("and every page is on the list", names <= found)
+    ok &= check("with its footer", any("F1 saves a page" in ln for ln in lines))
+    ok &= check("no row past column 39", max(len(ln) for ln in lines) <= 39)
+    # Q at the [More] is the way out of any list.
+    s.buf.clear()
+    s.send(b"config\r")
+    s.wait_for(b"[More]", 5)
+    s.send(b"n")
+    ok &= check("and N at [More] goes back to the prompt",
+                s.wait_for(b"Stopped", 5) and s.wait_for(b"Sysop", 5))
+    s.close()
+    time.sleep(0.8)
+
+    # Plain ASCII is 80 columns by 24 for a caller who dials in, two columns
+    # of pages: still inside one screen, or asked for more.
+    a = ascii_sysop("ListPageAsc")
+    screens, raw = walk(a, "ASCII", b"[More]", b"Sysop:", lambda b: b)
+    ok &= check("plain ASCII: no screen over 24 rows, and the footer reached",
+                bool(screens) and max(screens) <= 24 and b"F1 saves a page" in raw)
+    a.close()
+    time.sleep(0.8)
+
+    # And a C64, 25 rows.
+    p = Caller(ansi=False)
+    p.wait_for(b"HIT DEL OR BACKSPACE", 6)
+    p.send(b"\x14")
+    p.wait_for(b"40", 5)
+    p.send(b"4")
+    p.wait_for(pet("Enter your handle"), 8)
+    login(p, "ListPagePet", as_pet=True)
+    p.send(pet("bye " + PASSWORD) + b"\r")
+    p.wait_for(pet("Sysop"), 6)
+    p.pump(0.4)
+    p.buf.clear()
+    p.send(pet("config") + b"\r")
+    ok &= check("a C64 is asked for more too", p.wait_for(pet("[More]"), 6))
+    ok &= check("with its first screen inside 25 rows", bytes(p.buf).count(b"\r") <= 25)
+    p.close()
+    return ok
+
+
+def test_forms_line_clear():
+    """Plain ASCII can empty a text row, and type a choice as a word (1.3.0).
+
+    Enter keeps a value and anything typed replaces it, so a phone number or
+    a description once set could never be blanked: only a password said "-
+    clears". And every letter at a list of choices was a pick of its own, so
+    "staff" typed at a level ended on "all" (its a). Proved on the parent:
+    the prompt says nothing, "-" is saved as the phone number, "staff" is
+    saved as all, and "maybe" is taken for a level.
+    """
+    print("Forms in plain ASCII: clearing a row, and words at a list")
+    if not PASSWORD or HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build and the sysop")
+        return True
+
+    def to(c, pat, tries=12):
+        for _ in range(tries):
+            if pat in c.buf:
+                return True
+            c.send(b"\r")
+            c.pump(0.3)
+        return pat in c.buf
+
+    def account(handle, key):
+        """The key's value in handle's block of users.txt, "" when absent."""
+        here = False
+        for ln in (USERDATA / "users.txt").read_text().splitlines():
+            if ln.startswith("["):
+                here = ln.strip("[] ").lower() == handle.lower()
+            elif here and ln.split("=", 1)[0].strip() == key:
+                return ln.split("=", 1)[1].strip()
+        return ""
+
+    c = Caller(ansi=False)
+    c.wait_for(b"HIT DEL OR BACKSPACE", 6)
+    c.send(b"\x08")
+    c.wait_for(b"Enter your handle", 8)
+    login(c, "LineClear")
+    c.buf.clear()
+    c.send(b"profile\r")
+    ok = check("the profile asks for a phone", to(c, b"Phone"))
+    c.send(b"555 0100\r")
+    c.pump(0.3)
+    to(c, b"Save (Y/n)?")
+    c.send(b"y")
+    c.wait_for(b"Main:", 6)
+    ok &= check("which saves", account("LineClear", "phone") == "555 0100")
+    c.buf.clear()
+    c.send(b"profile\r")
+    to(c, b"Phone")
+    c.pump(0.3)
+    ok &= check("a set text row says how to clear it",
+                re.search(rb"Phone[^\[]*\[555 0100, - clears\]: ", c.buf) is not None)
+    ok &= check("and every prompt stays inside 80 columns",
+                all(len(ln) <= 79 for ln in render_lines(c.buf, 120)))
+    c.send(b"-\r")
+    c.pump(0.3)
+    to(c, b"Save (Y/n)?")
+    c.send(b"y")
+    c.wait_for(b"Main:", 6)
+    ok &= check("- leaves it empty", account("LineClear", "phone") == "")
+    c.close()
+
+    a = ascii_sysop("LineWords")
+    was = (cfg_sec_line("plugin:sd", "read") or "= all").split("=", 1)[1].strip()
+
+    def level(word):
+        a.buf.clear()
+        a.send(b"config sd\r")
+        wait_label(a, b"Enabled", 5)
+        a.pump(0.3)
+        got = ascii_form(a, [b"", word] + [b""] * SD_ROWS_AFTER_READ)
+        a.pump(0.4)
+        return got, (cfg_sec_line("plugin:sd", "read") or "").split("=", 1)[-1].strip()
+
+    ok &= check("users typed out is users", level(b"users")[1] == "users")
+    ok &= check("staff typed out is staff, not all", level(b"staff")[1] == "staff")
+    ok &= check("co1 typed out is co1", level(b"co1")[1] == "co1")
+    ok &= check("sysop typed out is sysop", level(b"sysop")[1] == "sysop")
+    a.buf.clear()
+    a.send(b"config sd\r")
+    wait_label(a, b"Enabled", 5)
+    got, rows = ascii_form_seen(a, [b"", b"maybe"] + [b""] * (SD_ROWS_AFTER_READ + 1))
+    ok &= check("a word that is no choice is refused and asked again",
+                any("Not one of the choices" in r for r in rows))
+    ok &= check("and nothing is written for it",
+                (cfg_sec_line("plugin:sd", "read") or "").strip().endswith("= sysop"))
+    level(was.encode())
+    a.close()
+    return ok
+
+
+def test_forms_resized():
+    """A window resized across 80 with a form open keeps its layout (1.3.0).
+
+    The rows are worked out as the form opens and the columns were read off
+    the terminal at every key, so after a drag from 80 to 60 the next box was
+    drawn at column 12 and 27 wide, on top of the 20 column label already
+    there. Proved on the parent: the row the focus moves to has its box at 12.
+    """
+    print("A form through a window resize")
+    c = Caller(ansi=True, telnet=True)
+    c.wait_for(b"Enter your handle", 10)
+    login(c, "Resizer")
+    c.buf.clear()
+    c.send(b"profile\r")
+    c.wait_for(b"ESC quits", 6)
+    c.pump(0.6)
+    c.send(b"\xff\xfa\x1f\x00\x3c\x00\x18\xff\xf0")       # NAWS 60x24
+    c.pump(0.4)
+    c.send(DOWN)
+    c.pump(0.5)
+    mail = form_row(render_lines(c.buf), "Email address")
+    ok = check("the label is still whole", bool(mail))
+    ok &= check("and the box still starts at column 23", mail[22:].startswith("resizer@example.com"))
+    c.send(b"\x1b")
+    ok &= check("ESC still leaves", c.wait_for(b"nothing changed", 5))
+    c.close()
+    return ok
+
+
+def test_forms_micro():
+    """Backspace takes the whole of a two byte micro sign (1.3.0).
+
+    A board's name can carry one (it is in the project's own), and rubbing it
+    out took one byte of its two: the box showed "?" and the half was saved
+    to system.cfg. Proved on the parent: the file gets "Shed \\xc2x".
+    """
+    print("A micro sign in a form's box")
+    if not PASSWORD or HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build and the sysop")
+        return True
+    cfgp = USERDATA / "system.cfg"
+    orig = cfgp.read_text(encoding="utf-8")
+    text = re.sub(r"(?m)^board_name\s*=.*\n", "", orig)
+    cfgp.write_text("board_name = Shed \u00b5\n" + text, encoding="utf-8")
+    ok = True
+    s = cfg_sysop("MicroForm")
+    try:
+        cfg_open(s, b"board", b"Board")
+        s.pump(0.4)
+        row = form_row(render_lines(s.buf), "Board name")
+        ok &= check("the value shows its micro sign", row[22:].startswith("Shed \u00b5"))
+        s.buf.clear()
+        s.send(b"\x08")
+        s.pump(0.4)
+        ok &= check("one Backspace takes it, and leaves no half behind",
+                    b"?" not in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(s.buf)))
+        s.buf.clear()
+        s.send(b"x" + F1)
+        ok &= check("it saves", cfg_verdict(s, [b"Saved"]) == b"Saved")
+        ok &= check("as Shed x", (cfgp.read_bytes().split(b"board_name")[1].split(b"\n")[0]
+                                  .strip(b" =\r")) == b"Shed x")
+    finally:
+        cfgp.write_text(orig, encoding="utf-8")
+        cfg_reload(s)
+        s.close()
     return ok
 
 

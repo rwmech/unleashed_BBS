@@ -38,6 +38,7 @@
 #ifdef BBS_HOST
 #include "../platform/platform.h"   // plat::log, for the width audit
 #endif
+#include "bbs_util.h"
 #include "fx.h"
 #include <cstring>
 #include <cstdio>
@@ -61,6 +62,33 @@ const char* choiceAt(const char* list, unsigned n, size_t& len) {
         p = bar ? bar + 1 : nullptr;
     }
     return nullptr;
+}
+
+// cells: the columns Term::textCols draws s in. The micro sign's two bytes
+// are one column and every other byte is one, so this and what is on the
+// screen agree. pastCells: s with its first n columns stepped over, never
+// landing between the micro sign's two bytes.
+const char* step(const char* s) {
+    return s + ((static_cast<uint8_t>(s[0]) == 0xC2 && static_cast<uint8_t>(s[1]) == 0xB5) ? 2 : 1);
+}
+size_t cells(const char* s) {
+    size_t n = 0;
+    for (; *s; s = step(s)) ++n;
+    return n;
+}
+const char* pastCells(const char* s, size_t n) {
+    for (; n && *s; --n) s = step(s);
+    return s;
+}
+
+char low(int c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); }
+
+// startsWith: does the choice at p (len characters) start with the first n
+// characters of head and then k? In any case.
+bool startsWith(const char* p, size_t len, const char* head, uint8_t n, int k) {
+    if (len <= n) return false;
+    for (uint8_t i = 0; i < n; ++i) if (low(p[i]) != low(head[i])) return false;
+    return low(p[n]) == low(k);
 }
 
 bool allDigits(const char* s, uint8_t n) {
@@ -87,11 +115,12 @@ void Form::begin(const char* title, FormField* fields, uint8_t count, Term& t, T
     ask_        = AskNone;
     inLen_      = 0;
     in_[0]      = '\0';
+    wide_       = wide(t);
 
     uint8_t row = 4;
     for (uint8_t i = 0; i < n_; ++i) {
         row_[i] = row;
-        row = static_cast<uint8_t>(row + ((f_[i].flags & FF_TEXTAREA) ? 1 + areaRows(t) : 1));
+        row = static_cast<uint8_t>(row + ((f_[i].flags & FF_TEXTAREA) ? 1 + areaRows() : 1));
     }
     buttonRow_ = static_cast<uint8_t>(row + 1);
     statusRow_ = static_cast<uint8_t>(row + 3);
@@ -115,9 +144,9 @@ void Form::begin(const char* title, FormField* fields, uint8_t count, Term& t, T
         if (cfgw::cols(f_[i].label) > labelWidth(t))
             plat::log("form: CUT label '%s' is %u columns, the column is %u",
                       f_[i].label, cfgw::cols(f_[i].label), labelWidth(t));
-        if (f_[i].note && cfgw::cols(f_[i].note) > statusW(t))
+        if (f_[i].note && cfgw::cols(f_[i].note) > statusW())
             plat::log("form: CUT note '%s' is %u columns, the status line is %u",
-                      f_[i].note, cfgw::cols(f_[i].note), statusW(t));
+                      f_[i].note, cfgw::cols(f_[i].note), statusW());
     }
 #endif
     t.reset(tl);
@@ -167,16 +196,14 @@ void Form::drawField(uint8_t i, Term& t, Timeline& tl) {
     // column short of the box, and on PETSCII a gotoXY is HOME plus a byte
     // for every row and column, 41 bytes to reach column 23 on row 19 where
     // the step is one (spec section 7).
-    const uint8_t lw  = labelWidth(t);
-    const uint8_t bw  = boxW(t);
+    const uint8_t lw  = wide_ ? kLabelWide : kLabelNarrow;
+    const uint8_t bw  = boxW();
     char label[24];
     snprintf(label, sizeof(label), "%-*.*s", lw, lw, f.label);
     t.reverse(tl, false);
     t.gotoXY(tl, kLabelCol, row_[i]);
     t.color(tl, focused ? Color::Yellow : (editable(f) ? Color::LightBlue : Color::DarkGrey));
     t.text(tl, label);
-
-    size_t len = strlen(f.buf);
 
     // A button: "[ summary ]" filling the same box a value would, so the
     // column still lines up and a sysop can see at a glance which rows lead
@@ -196,9 +223,14 @@ void Form::drawField(uint8_t i, Term& t, Timeline& tl) {
     }
 
     if (!area) {
+        // Longer than the box: the end of it, where the typing happens. A
+        // read-only row is never typed in, so it shows its start.
         const char* shown = f.buf;
-        size_t showLen = len;
-        if (showLen > bw - 1u) { shown = f.buf + (len - (bw - 1u)); showLen = bw - 1u; }
+        size_t showLen = cells(f.buf);
+        if (showLen > bw - 1u) {
+            if (editable(f)) shown = pastCells(f.buf, showLen - (bw - 1u));
+            showLen = bw - 1u;
+        }
         t.right(tl, 1);
         if (focused) { t.reverse(tl, true); t.color(tl, Color::White); }
         else         t.color(tl, editable(f) ? Color::Grey : Color::DarkGrey);
@@ -212,8 +244,9 @@ void Form::drawField(uint8_t i, Term& t, Timeline& tl) {
         return;
     }
 
-    const uint8_t aw = areaW(t);
-    for (uint8_t r = 0; r < areaRows(t); ++r) {
+    const size_t  len = strlen(f.buf);
+    const uint8_t aw  = areaW();
+    for (uint8_t r = 0; r < areaRows(); ++r) {
         t.gotoXY(tl, kLabelCol, static_cast<uint8_t>(row_[i] + 1 + r));
         if (focused) { t.reverse(tl, true); t.color(tl, Color::White); }
         else         t.color(tl, Color::Grey);
@@ -227,7 +260,7 @@ void Form::drawField(uint8_t i, Term& t, Timeline& tl) {
 }
 
 void Form::drawButtons(Term& t, Timeline& tl) {
-    t.gotoXY(tl, boxCol(t), buttonRow_);
+    t.gotoXY(tl, boxCol(), buttonRow_);
     bool save = focus_ == n_;
     bool cancel = focus_ == n_ + 1;
     if (save) t.reverse(tl, true);
@@ -255,7 +288,7 @@ void Form::statusForFocus(Term& t, Timeline& tl) {
     // so an ANSI terminal at 40 read "ESC quit" (spec section 10). At 80
     // there is room to say what Enter and Space do as well.
     const char* hint;
-    if (wide(t)) hint = t.isPet() ? "CRSR or TAB moves, RETURN is next, SPACE steps a choice, F1 saves, <- quits"
+    if (wide_)   hint = t.isPet() ? "CRSR or TAB moves, RETURN is next, SPACE steps a choice, F1 saves, <- quits"
                                   : "Tab or arrows move, Enter is next, Space steps a choice, F1 saves, ESC quits";
     else         hint = t.isPet() ? "CRSR or TAB moves, F1 saves, <- quits"
                                   : "Tab/arrows move, F1 saves, ESC quits";
@@ -269,18 +302,16 @@ void Form::status(const char* msg, Color c, Term& t, Timeline& tl) {
         t.text(tl, msg);
         return;
     }
-    const size_t w = statusW(t);
+    const uint8_t w = statusW();
     t.gotoXY(tl, kLabelCol, statusRow_);
     t.color(tl, c);
-    size_t n = 0;
-    for (; msg[n] && n < w; ++n) t.ch(tl, msg[n]);
-    for (; n < w; ++n) t.ch(tl, ' ');
+    for (uint8_t n = t.textCols(tl, msg, w); n < w; ++n) t.ch(tl, ' ');
     placeCursor(t, tl);
 }
 
 // placeCursor: end of the focused value, or on the focused button
 void Form::placeCursor(Term& t, Timeline& tl) {
-    const uint8_t bc = boxCol(t);
+    const uint8_t bc = boxCol();
     if (focus_ >= n_) {
         uint8_t col = static_cast<uint8_t>(focus_ == n_ ? bc : bc + kSaveW + 2);
         t.gotoXY(tl, col, buttonRow_);
@@ -291,15 +322,16 @@ void Form::placeCursor(Term& t, Timeline& tl) {
         t.gotoXY(tl, bc, row_[focus_]);
         return;
     }
-    size_t len = strlen(f.buf);
     if (f.flags & FF_TEXTAREA) {
-        const size_t aw = areaW(t), cells = aw * areaRows(t);
-        size_t pos = len < cells ? len : cells - 1;
+        const size_t len = strlen(f.buf);
+        const size_t aw = areaW(), all = aw * areaRows();
+        size_t pos = len < all ? len : all - 1;
         t.gotoXY(tl, static_cast<uint8_t>(kLabelCol + pos % aw),
                  static_cast<uint8_t>(row_[focus_] + 1 + pos / aw));
         return;
     }
-    const size_t bw = boxW(t);
+    const size_t bw  = boxW();
+    const size_t len = cells(f.buf);                     // columns: a micro sign is one
     size_t shown = len < bw - 1u ? len : bw - 1u;
     t.gotoXY(tl, static_cast<uint8_t>(bc + shown), row_[focus_]);
 }
@@ -427,8 +459,8 @@ Form::Res Form::keyPositional(int k, Term& t, Timeline& tl) {
     }
 
     bool area = f.flags & FF_TEXTAREA;
-    const uint8_t aw = areaW(t);
-    uint16_t visible = area ? static_cast<uint16_t>(aw * areaRows(t)) : static_cast<uint16_t>(boxW(t) - 1u);
+    const uint8_t aw = areaW();
+    uint16_t visible = area ? static_cast<uint16_t>(aw * areaRows()) : static_cast<uint16_t>(boxW() - 1u);
 
     // A mask standing in for a set password: the first key typed or rubbed
     // out starts the value again, once. See FF_REPLACE.
@@ -446,10 +478,16 @@ Form::Res Form::keyPositional(int k, Term& t, Timeline& tl) {
     // and back, and the fast paths below write where the cursor is.
     if (k == KEY_BACKSPACE) {
         if (!len) return Res::Editing;
-        f.buf[len - 1] = '\0';
+        // A whole character: the micro sign of a board's name is two bytes,
+        // and taking one left half of it in the buffer, drawn as "?" and
+        // saved to the file (1.3.0).
+        const bool multi = static_cast<uint8_t>(f.buf[len - 1]) >= 0x80;
+        size_t to = len - 1;
+        while (to && (static_cast<uint8_t>(f.buf[to]) & 0xC0) == 0x80) --to;
+        f.buf[to] = '\0';
         // the cursor sits at position len; only step back in place when that
         // does not cross a row start or the scrolled/clamped end of the box
-        bool fast = area ? (len < visible && len % aw != 0) : (len <= visible);
+        bool fast = !multi && (area ? (len < visible && len % aw != 0) : (len <= visible));
         if (fast) {                                      // fast path: wipe one cell in place
             t.left(tl, 1);
             t.reverse(tl, true);
@@ -554,6 +592,31 @@ bool Form::cycle(FormField& f, int k) {
 }
 
 // ---------------------------------------------------------------------------
+// wordOn: line mode, a choice being typed out as a word (1.3.0). The first
+// have letters of the value on screen were typed, and k is the next key:
+// true if a choice carries on that way, and it is the value now.
+//
+// Without it every letter was a pick of its own, so a sysop on plain ASCII
+// who typed "staff" at an area's level ended on "all" (its a), and "users"
+// ended on another word again: the row opened to somebody nobody had named.
+// ---------------------------------------------------------------------------
+bool Form::wordOn(FormField& f, uint8_t have, int k) {
+    if (!have || !f.choices || k < 0x20 || k > 0x7E) return false;
+    if (startsWith(f.buf, strlen(f.buf), f.buf, have, k)) return true;      // the one shown
+    for (const char* p = f.choices; p; ) {
+        const char* bar = strchr(p, '|');
+        size_t len = bar ? static_cast<size_t>(bar - p) : strlen(p);
+        if (len <= f.cap && startsWith(p, len, f.buf, have, k)) {
+            memcpy(f.buf, p, len);
+            f.buf[len] = '\0';
+            return true;
+        }
+        p = bar ? bar + 1 : nullptr;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // fail: point at the problem
 // ---------------------------------------------------------------------------
 void Form::fail(uint8_t field, const char* msg, Term& t, Timeline& tl) {
@@ -571,16 +634,26 @@ void Form::fail(uint8_t field, const char* msg, Term& t, Timeline& tl) {
     t.cursor(tl, false);
     t.gotoXY(tl, kLabelCol, statusRow_);
     t.color(tl, Color::LightRed);
-    for (uint8_t k = 0; k < statusW(t); ++k) t.ch(tl, ' ');
+    for (uint8_t k = 0; k < statusW(); ++k) t.ch(tl, ' ');
     t.gotoXY(tl, kLabelCol, statusRow_);
-    fx::blink(t, tl, msg, 3, 110);
+    // Cut to the line, as status() is: past it the message ran on to the
+    // next row, which nothing on the form ever clears.
+    char line[kStatusWide + 1];
+    size_t ml = strlen(msg);
+    if (ml > statusW()) ml = statusW();
+    memcpy(line, msg, ml);
+    line[ml] = '\0';
+    fx::blink(t, tl, line, 3, 110);
     uint8_t prev = focus_;
     focus_ = (field < n_ && editable(f_[field])) ? field : prev;
     if (prev != focus_) {
         if (prev < n_) drawField(prev, t, tl);
         else           drawButtons(t, tl);
     }
-    drawField(focus_, t, tl);
+    // Still on a button when the row at fault cannot take the focus (a
+    // profile whose write failed names its read-only handle): there is no
+    // field there to draw, and f_[n_] is past what the owner filled in.
+    if (focus_ < n_) drawField(focus_, t, tl);
     drawButtons(t, tl);
     t.cursor(tl, true);
     placeCursor(t, tl);
@@ -676,11 +749,19 @@ void Form::linePrompt(Term& t, Timeline& tl) {
         // sysop could never choose an open network (1.1.0). A lone "-" is
         // never a password anywhere on the board: WPA2 wants 8, an account
         // 4, and nobody chooses a staff password of one hyphen.
+        //
+        // A text row says the same (1.3.0): Enter kept it and anything typed
+        // replaced it, so a description, a phone number or a sysop's handle
+        // once set could never be emptied from plain ASCII. A lone "-" is
+        // no value of any of them either. Not on a row that has to be filled
+        // in, where the save would only refuse it.
+        const bool clears = !(f.flags & (FF_MASK | FF_YESNO | FF_CYCLE | FF_REQUIRED));
         if (f.flags & FF_MASK) t.text(tl, "set, - clears");
         else {
-            const size_t cut = shownCut(t);        // 20 at 40, 60 at 80
-            if (strlen(f.buf) > cut) { t.textN(tl, f.buf, cut - 3); t.text(tl, "..."); }
+            const uint8_t cut = shownCut(t, strlen(f.label), clears);   // at most 20 at 40, 60 at 80
+            if (cells(f.buf) > cut) { t.textCols(tl, f.buf, static_cast<uint8_t>(cut - 3)); t.text(tl, "..."); }
             else t.text(tl, f.buf);
+            if (clears) t.text(tl, ", - clears");
         }
         t.text(tl, "]");
     }
@@ -733,11 +814,12 @@ Form::Res Form::keyLine(int k, Term& t, Timeline& tl) {
         }
         return Res::Editing;
     }
-    // A cycle pick is made in f.buf itself, and the single space left in the
-    // input only stands for it. The value from before the first pick is kept
-    // after that space, in the input's own buffer, so Backspace can put it
-    // back: in_[1] onward is never typed into while a pick stands.
-    const bool picked = (f.flags & FF_CYCLE) && inLen_ == 1 && in_[0] == ' ';
+    // A cycle pick is made in f.buf itself, and one control character left in
+    // the input only stands for it: 1 plus how many letters of the word have
+    // been typed (wordOn). The value from before the first pick is kept
+    // after it, in the input's own buffer, so Backspace can put it back:
+    // in_[1] onward is never typed into while a pick stands.
+    const bool picked = (f.flags & FF_CYCLE) && inLen_ == 1 && in_[0] > 0 && in_[0] < 0x20;
     // A number typed at a cycle: digits, and Enter picks that many down the
     // list shown above the prompt.
     const bool number = (f.flags & FF_CYCLE) && !picked && allDigits(in_, inLen_);
@@ -768,12 +850,23 @@ Form::Res Form::keyLine(int k, Term& t, Timeline& tl) {
         // pick. Copying the input over the value used to turn every pick made
         // in plain ASCII into that one space, which the form then saved.
         bool typed = inLen_ && !picked;
+        // A word that is no choice's: no letter of it picked anything. It was
+        // copied over the value, and only some rows' owners looked: a level
+        // or a yes/no of "maybe" was written and said to be live (1.3.0).
+        if (typed && (f.flags & FF_CYCLE) && f.choices) {
+            t.nl(tl);
+            t.color(tl, Color::LightRed);
+            t.text(tl, "Not one of the choices");
+            wipe();
+            linePrompt(t, tl);
+            return Res::Editing;
+        }
         if (typed) {
             in_[inLen_] = '\0';
             if (f.flags & FF_YESNO) strcpy(f.buf, (in_[0] == 'y' || in_[0] == 'Y') ? "Y" : "N");
-            // "-" on a password empties it, as Backspace on a positional
-            // form's mask does (FF_REPLACE). See linePrompt.
-            else if ((f.flags & FF_MASK) && inLen_ == 1 && in_[0] == '-') {
+            // "-" empties it, as Backspace does on a positional form. See
+            // linePrompt.
+            else if (inLen_ == 1 && in_[0] == '-') {
                 f.buf[0] = '\0';
                 f.flags  = static_cast<uint8_t>(f.flags & ~FF_REPLACE);
             }
@@ -803,6 +896,22 @@ Form::Res Form::keyLine(int k, Term& t, Timeline& tl) {
         return Res::Editing;
     }
     if (f.flags & FF_CYCLE) {
+        // The next letter of the word on screen, or of another choice that
+        // starts the same way ("co" and then 1).
+        if (picked) {
+            const uint8_t  have  = static_cast<uint8_t>(in_[0] - 1);
+            const size_t   shown = strlen(f.buf);
+            const uint32_t was   = bbsu::hash(f.buf);
+            if (have < 30 && wordOn(f, have, k)) {
+                in_[0] = static_cast<char>(have + 2);
+                if (bbsu::hash(f.buf) != was) {
+                    t.eraseBack(tl, static_cast<uint8_t>(shown < 255 ? shown : 255));
+                    t.text(tl, f.buf);
+                    changed(focus_, t, tl);
+                }
+                return Res::Editing;
+            }
+        }
         if (picked && digit) return Res::Editing;        // a pick, then a number: one or the other
         if (inLen_ && number && !digit) return Res::Editing;   // a number, then a letter
         if (number && inLen_ >= 3) return Res::Editing;
@@ -816,7 +925,7 @@ Form::Res Form::keyLine(int k, Term& t, Timeline& tl) {
         if (cycle(f, k)) {
             if (shown) t.eraseBack(tl, static_cast<uint8_t>(shown < 255 ? shown : 255));
             t.text(tl, f.buf);
-            in_[0] = ' ';
+            in_[0] = k == ' ' ? 1 : 2;                   // no letter of the word typed, or its first
             inLen_ = 1;
             changed(focus_, t, tl);
             return Res::Editing;
