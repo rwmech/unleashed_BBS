@@ -41,6 +41,9 @@ Purpose:      Works out which of tools/testclient.py's GROUPS (and a few
                  guessing, so they are mapped to FULL outright.
 
 Usage:        python3 tools/changed_groups.py <git-range>
+              python3 tools/changed_groups.py --audit
+                 names every tracked file the table does not know and every
+                 word in it that matches no test; exits 1 if there are any
 
                  Prints one "path -> selection" line per changed file, a
                  blank line, and a final "GROUPS=..." line that is the
@@ -131,6 +134,19 @@ TABLE = [
     ("sdkconfig.defaults.mf35v2", ["board_mf35v2"]),
     ("sdkconfig.defaults.g4848", ["board_g4848"]),
     ("src/platform/platform_esp32_st7701.cpp", ["board_g4848"]),
+    # The rest of src/platform and main.cpp are the board's half, which no
+    # host test compiles: only a build and a bench prove them. Except
+    # platform.h, the interface the whole host build sits on.
+    ("src/platform/platform.h", [FULL]),
+    ("src/platform/platform_esp32.cpp", []),
+    ("src/platform/platform_esp32_jpeg.cpp", []),
+    ("src/platform/platform_esp32_net.cpp", []),
+    ("src/main.cpp", []),
+    ("src/CMakeLists.txt", []),
+    ("src/idf_component.yml", []),
+    ("CMakeLists.txt", []),
+    ("platformio.ini", []),
+    ("sdkconfig.defaults", []),
 
     # -----------------------------------------------------------------
     # Core: files load-bearing enough that scoping them would be a guess.
@@ -146,6 +162,9 @@ TABLE = [
     ("src/core/bbs_util.h", [FULL]),
     ("src/core/bbs_shell*", [FULL]),
     ("src/core/plugin*", [FULL]),
+    # A caller line is a socket, an SSH link, a serial line or a radio
+    # (1.3.0), and every read and write goes through this.
+    ("src/core/line.h", [FULL]),
     ("src/core/term*", [FULL]),
     ("src/core/telnet*", [FULL]),
     ("src/core/timeline*", [FULL]),
@@ -160,6 +179,15 @@ TABLE = [
     ("src/core/bbs_screens*", ["shell", "storage", "login", "motd", "exit_screen", "privacy"]),
     ("src/core/bbs_sysop*", ["login", "shell", "staff_remembered", "shutdown"]),
     ("src/core/bbs_users*", ["login", "shell"]),
+    # The serial caller line and packet radio (1.3.0).
+    ("src/core/bbs_line*", ["serial_line", "terminal", "line_numbers"]),
+    ("src/core/bbs_rf*", ["ham", "login"]),
+    ("src/core/ax25*", ["ham"]),
+    ("src/core/kiss*", ["ham"]),
+    ("src/core/cfgwidth.h", ["config"]),
+    ("src/core/portmap*", ["portmap", "announce", "config", "sysinfo"]),
+    # Themes: every colour a caller sees goes through the roles.
+    ("src/core/theme*", ["shell", "terminal", "messaging", "login"]),
     ("src/core/bus*", ["messaging", "places", "shell"]),
     ("src/core/calllog*", ["shell", "login", "lag_logoff_calls", "lag_last_calls", "lag_announce_calls"]),
     ("src/core/cardnames*", ["storage"]),
@@ -202,6 +230,7 @@ TABLE = [
     ("src/core/sshlink*", ["ssh", "board_s3"]),
     ("src/core/bbs_ssh*", ["ssh", "board_s3", "login", "terminal"]),
     ("components/wolfssh/*", ["ssh"]),
+    ("partitions.csv", []),    # the board's flash; release.py checks it
     ("partitions_s3.csv", ["board_s3", "board_mf35", "board_mf35v2", "board_g4848"]),
     ("host/ssh_call.cpp", ["ssh"]),
     ("src/core/ziparc*", ["storage", "partitions"]),
@@ -230,13 +259,16 @@ TABLE = [
     ("src/plugins/example*", ["plugins"]),
     ("src/plugins/files*", ["storage", "places", "lag"]),
     ("src/plugins/forums*", ["messaging", "places", "storage", "partitions", "lag_forums"]),
+    ("src/plugins/ham*", ["ham", "config"]),
     ("src/plugins/info*", ["messaging"]),
     ("src/plugins/lights*", ["shell", "storage"]),
     ("src/plugins/panel*", ["board_s3", "board_ws43b", "board_ws2", "board_mf35", "board_mf35v2", "board_g4848", "shell",
                             "panel_photo"]),
+    ("src/plugins/skin*", ["board_s3"]),
     ("src/plugins/registry*", ["plugins", "shell"]),
     ("src/plugins/sd*", ["storage"]),
     ("src/plugins/serialbridge*", ["serial"]),
+    ("skins/*", ["board_s3"]),
 
     # -----------------------------------------------------------------
     # host/: the two files linked into every host build, and the
@@ -246,6 +278,10 @@ TABLE = [
     ("host/main_host.cpp", [FULL]),
     ("host/Makefile", [FULL]),
     ("host/test_*.cpp", []),   # make test, not tools/testclient.py
+    ("host/jpeg_host.cpp", ["board_s3", "panel_photo", "camera"]),
+    ("host/tjpgd/*", ["board_s3", "panel_photo", "camera"]),
+    ("host/photos/*", []),     # test_panel_photo's pictures
+    ("host/skins/*", []),      # test_skin's cases
 
     # -----------------------------------------------------------------
     # The test client itself. A change here can change what every group
@@ -272,11 +308,18 @@ TABLE = [
     (".claude/*", []),
     (".github/*", []),
     ("*.png", []), ("*.jpg", []), ("*.jpeg", []), ("*.gif", []), ("*.svg", []),
+    # The stand-ins the tests talk to are half of the test.
+    ("tools/fake_router.py", ["portmap"]),
+    ("tools/fake_tnc.py", ["ham"]),
     ("tools/*.py", []),   # tools/testclient.py above already overrides this
     ("tools/*.sh", []),
     ("tools/test-times.txt", []),   # the figures --jobs packs lanes by, not a test
     ("data/*.example", []),
     ("LICENSE", []),
+    (".gitignore", []), (".gitattributes", []),
+    ("include/*", []),
+    ("plugins.lock", []),
+    ("tools/fonts/*", []), ("tools/testplugin/*", []),   # test_ext_plugin.sh, not testclient
 ]
 
 
@@ -380,7 +423,30 @@ def changed_files(git_range, root):
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
+def audit(root):
+    """Every tracked file with no line in TABLE, and every --only word in it
+    that matches no test. A file added since sends --changed to the whole
+    suite, and a word whose test was renamed selects nothing."""
+    result = git(["ls-files"], cwd=root)
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        return 2
+    bad = ["no mapping: " + f for f in result.stdout.splitlines() if f and not load_table_matches(f)[1]]
+    words = sorted({w for _, toks in TABLE for w in toks if w != FULL})
+    for w in words:
+        r = subprocess.run([sys.executable, os.path.join(root, "tools", "testclient.py"), "--list", "--only=" + w],
+                           cwd=root, capture_output=True, text=True)
+        if r.returncode != 0:
+            bad.append("matches no test: " + w)
+    for b in bad:
+        print(b)
+    print("changed_groups: %d problem(s), %d words" % (len(bad), len(words)))
+    return 1 if bad else 0
+
+
 def main():
+    if sys.argv[1:] == ["--audit"]:
+        sys.exit(audit(repo_root()))
     if len(sys.argv) != 2:
         sys.stderr.write("usage: changed_groups.py <git-range>\n")
         sys.exit(2)
