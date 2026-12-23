@@ -13,7 +13,7 @@ source. See the LICENSE file for terms.
 
 # µnleashed BBS: command reference
 
-Version 0.22.0. This file tracks every command and key the BBS understands, and is updated with each build that changes them.
+Applies to versions: firmware 1.3.0. This file tracks every command and key the BBS understands, and is updated with each build that changes them. A number in brackets, such as (1.2.1), is the version a thing arrived in.
 
 ## Calling in
 
@@ -32,7 +32,7 @@ Version 0.22.0. This file tracks every command and key the BBS understands, and 
   - The terminal's size comes from the client (the pty request, and a resize later); the character set still comes from the probe, so SyncTERM gets CP437 and OpenSSH or PuTTY UTF-8. An SSH caller is always ANSI: no PETSCII or ASCII question. There is no telnet on an SSH link, so XMODEM and YMODEM bytes cross untouched.
   - **Up to 10 SSH callers at once** from 1.2.2 on every S3 board, which is every caller line: SSH is no longer a narrower door than telnet. It was 8 through 1.2.1. Two things can lower it. `ssh_lines` (`CONFIG network`, below) is the sysop's own figure, 1 to 10, and `0` means the board's. And the board admits fewer when its PSRAM cannot hold another session at the moment one connects (about 48 KB each, with 128 KB kept back), so raising the figure can never run a board out of memory, only have a connection refused. `HARDWARE` and `SYS` show both: `SSH  3 of 10  in use, most 10`, the first number what is on, the second what may be on as things stand, and the note the ceiling. Beyond that the client is told `--> All SSH ports are full` and the connection closes, before any key exchange: OpenSSH prints `Received disconnect from <board> port 6400:12: --> All SSH ports are full`, PuTTY shows it in its error box. A telnet caller is never refused because of SSH.
   - The board's host keys (Ed25519 and ECDSA P-256) are made on it at the first start and kept in userdata (`ssh/`). Staff see their fingerprints in `SYS` and `HARDWARE`, to publish or to check against what a client shows the first time. They are not in the backup zip, so a downloaded backup cannot make another board answer as this one; a factory reset or an erase makes new ones, and a returning caller's client then warns that the key changed.
-  - **SSH also has a port of its own, 6422 as shipped** (`ssh_port`, `CONFIG network`, **SSH port (SyncTERM)**; 0 turns it off). There the board speaks first: it sends its SSH identification the moment a client connects, with no terminal detection. **Use it for SyncTERM 1.9 and older**, whose SSH (cryptlib) waits to hear the server before it says anything, so on the shared port it only ever hears the telnet probe and gives up. OpenSSH (Linux, macOS, Windows), PuTTY and Termius send first and work on either port. The same slots, logins and `--> All SSH ports are full` on both. mDNS advertises it as `_ssh._tcp`. See [CLIENTS.md](CLIENTS.md).
+  - **SSH also has a port of its own, 6422 as shipped** (`ssh_port`, `CONFIG network`, **SSH port (SyncTERM)**; 0 turns it off). There the board speaks first: it sends its SSH identification the moment a client connects, with no terminal detection. It is for a client that waits to hear the server before it says anything, which on the shared port only ever hears the telnet probe and gives up. **It does not make SyncTERM 1.9 or older work**, whatever the row's label says: their SSH library offers only the `aes128-cbc` and `aes256-cbc` ciphers and the board takes only AES-GCM and AES-CTR, so the two have no cipher in common on either port. Use SyncTERM 1.10a or later, or a standard SSH client. OpenSSH (Linux, macOS, Windows), PuTTY and Termius send first and work on either port. The same slots, logins and `--> All SSH ports are full` on both. mDNS advertises it as `_ssh._tcp`. See [CLIENTS.md](CLIENTS.md).
   - With every node, the sysop node and the busy line in use, a caller on the SSH port is told `--> All lines are busy`. When SSH's port is on, the busy line is the first thing the board gives up for sockets: lwIP has 16 in all, and with the second listener the busy line is offered only while the sysop node is free, which keeps two for the backup window and one for announce.
 - A line whose far end disappears without hanging up (a C64 switched off, a pulled cable) is dropped within about 90 seconds, staff lines included.
 
@@ -119,7 +119,7 @@ Commands are case-insensitive. The letter in brackets is a shortcut: `W` is the 
 | `LAST` | | The last 50 calls, newest first. |
 | `CALLS` | | The caller log bucketed by hour of the day, as a bar chart in two panes of 12 hours (1.2.1: one screen at 40, 80 and 132), with the busiest hour named; the hours are the board's own time. Public: it names no handles and no addresses, and knowing when a board is busy is what tells somebody when to call. |
 | `ABOUT` | | What this BBS is, its version and its license. Plays `screens/about.*`, so a sysop can rewrite it. |
-| `HARDWARE` | `HW` | What the board runs on (1.1.1), for every caller, guests included: the chip and its revision (`ESP32-D0WDQ6` `rev 1.0`, `ESP32-S3` `rev 0.2`), the CPU clock as it is running now and the number of cores, the flash, the PSRAM (the chip's size, and how much of it is mapped when that is less; `none` without), the board profile and its version with the board's name (`ESPCAM 1.0.1` `AI-Thinker ESP32-CAM`, or `ESP32 (reference)`), and `Capabilities`: what this image has and has running, a card and its size and bus (`32 GB SD card (SPI)`, or `SD slot (SDMMC), empty` on a board with a slot and no card in), a camera and its sensor once the sensor has answered and while a card is in (the camera needs one), the LCD panel, the LED lights once a pin is wired. `SSH` too, on a board where it runs (1.1.2). Staff (co-sysop 2 and up) also see PSRAM free and, from 1.3.0, its lowest since boot (`PSRAM low`: on an S3 that is where lwIP and the Wi-Fi driver allocate), internal heap free and its lowest, and card free (as the board last measured it), and on an SSH board the SSH sessions in use against the cap (`2 of 8`, fewer when PSRAM is short) and both host keys' fingerprints (`Ed25519  SHA256:...`, split over two lines at 40 columns). It never shows the network: address, Wi-Fi and signal stay in `SYS`. Every figure is a register or counter read. At 40 columns a board name that does not fit beside its row goes on the line under it, and the capabilities wrap under their label. |
+| `HARDWARE` | `HW` | What the board runs on (1.1.1), for every caller, guests included: the chip and its revision (`ESP32-D0WDQ6` `rev 1.0`, `ESP32-S3` `rev 0.2`), the CPU clock as it is running now and the number of cores, the flash, the PSRAM (the chip's size, and how much of it is mapped when that is less; `none` without), the board profile and its version with the board's name (`ESPCAM 1.0.1` `AI-Thinker ESP32-CAM`, or `ESP32 (reference)`), and `Capabilities`: what this image has and has running, a card and its size and bus (`32 GB SD card (SPI)`, or `SD slot (SDMMC), empty` on a board with a slot and no card in), a camera and its sensor once the sensor has answered and while a card is in (the camera needs one), the LCD panel, the LED lights once a pin is wired. `SSH` too, on a board where it runs (1.1.2). Staff (co-sysop 2 and up) also see PSRAM free and, from 1.3.0, its lowest since boot (`PSRAM low`: on an S3 that is where lwIP and the Wi-Fi driver allocate), internal heap free and its lowest, and card free (as the board last measured it), and on an SSH board the SSH sessions in use against the cap (`2 of 10`, fewer when PSRAM is short) and both host keys' fingerprints (`Ed25519  SHA256:...`, split over two lines at 40 columns). It never shows the network: address, Wi-Fi and signal stay in `SYS`. Every figure is a register or counter read. At 40 columns a board name that does not fit beside its row goes on the line under it, and the capabilities wrap under their label. |
 | `CHAT` | | Join the chat room (the `chat` plugin). Everything you type goes to everyone in the room, tagged DDial style: `#2:Daytona) hi`. The bracket is the rank: `)` a caller, `*` a guest, `>` a co-sysop, `]` the sysop. There is no prompt character: the cursor waits at the start of the line. While you are typing, nothing from the room lands on your screen; the lines wait and print in order when you press Enter. The room buffers 48 lines, and one caller may send 80 lines a minute (`rate =`), with 8 in a burst; going over tells that caller alone, and the room never sees it. A line holds 64 characters, or two fewer than your terminal is wide if that is less, and **from 1.2.2 the room rings your bell once when you reach it** instead of swallowing the key in silence (once a line, not once a keystroke, so a long paste is not a continuous tone; `/b` silences it with the rest). `/s` lists who is there, `/?` lists every room command, `/q` or ESC leaves, and `/q+` leaves and logs off. Private lines, away notes, squelch, kicks, the vote to kick and messages are all in [CHAT.md](CHAT.md). |
 | `SERIAL` | | Watch the serial device (the `serial` plugin in bridge mode). `T` takes the keyboard if you are allowed and it is free, ESC leaves. `SERIAL STATUS` prints the port, `SERIAL SET 9600 8N1` changes the line. With the plugin in caller-line mode (1.3.0) there is nothing to watch: `SERIAL` says so, and `SERIAL STATUS` says whether the line is free or which node its caller is on. |
 | `WHOIS [handle]` | | An account: name, member since, last call, calls, profile. Email, address and phone only on your own account (or with `USERS`). Laid out like the forms: 9 column labels under a 39 column rule at 40 columns, the longer labels under a 79 column rule at 80 (1.1.0). |
@@ -400,7 +400,7 @@ outside it and no way to approve a file that is waiting somewhere else.
 | `SHUTDOWN [n]` | Take the board off the air on purpose. Announces to every node, counts down n seconds (5 to 3600, default 60), then hangs up on everyone including you, each with the ordinary send-off. `SHUTDOWN CANCEL` stops a countdown and says so. Afterwards the board keeps answering and tells callers it has been shut down, rather than refusing connections in a way that looks like a crash. A physical reboot brings it back. Any transfer running when the countdown ends is lost, and the warning says so. |
 | `BACKUP SD` | The zip the backup window gives, onto the SD card: `unleashed-YYYYMMDD-HHMM.zip` in the card's `backup` folder, with a dot a file while it writes and then `Saved: 14 files, 31 KB.` It holds the Wi-Fi password as typed, and says so. `BACKUP SD SCREENS` writes `screens-YYYYMMDD-HHMM.zip`, the screens alone. Two in one minute would share a name, so the second is refused. `BACKUP` on its own explains the difference from the backup window (1.1.0). |
 | `RESTORE SD [SCREENS] [n]` | On its own, the card's backups, newest first and numbered. With a number or a zip's name, checks it exactly as an upload through the backup window is checked, shows what it would replace (a full restore always shows `Replaces`, `Accounts`, `Removes` and `Staff`) and asks `Restore now? (y/N)`; N or 60 seconds is `Not restored.` With anybody else on the board, Y waits for them to leave (`Waiting for 2 callers to leave. F applies it now, N gives up.`), `F` puts it back at once with a warning to them, and after `backup_window_minutes` it gives up: `Not restored: callers stayed on.` New callers get the busy line meanwhile. `SCREENS` puts only the zip's screens back, onto the card's `screens` folder, and never removes anything; deleting them from the card undoes it (1.1.0). The zips are also the sysop's Backups file area, `FILES` 11, to download and upload over the line. Details: [BACKUP.md](BACKUP.md#backups-on-the-sd-card). |
-| `CONFIG` | The settings, page by page. On its own it lists the pages: `board`, `limits`, `accounts`, `backup`, `staff`, `network`, and one per plugin. **From 1.2.2 each plugin row says whether it is running**, with a mark in front of its name: nothing at all when it is running, `-` when it is switched off, and `!` when it is switched on in `system.cfg` and still not running, which means this board cannot run it. The third is the one worth having: a plugin that keeps its files on the card cannot start without one, and showing that as "off" would teach a sysop that switching it on is all that is wanted. A key under the list explains whichever marks are on show, and is left out when everything is running. A character rather than colour alone, because plain ASCII has neither colour nor reverse video. `network` is the one page that is not live: the Wi-Fi network and the listening port are used from the next restart, a passphrase under 8 characters is refused before it is written, and so is a port equal to the backup window's. A network saved here that has not joined within a minute of the restart is given up for the last one that did (1.1.0), so a typo costs a minute. `CONFIG wifi`, its name before 1.1.0, still opens it. `CONFIG limits` opens that page as the same kind of form the user manager uses: Up and Down move, F1 saves, ESC cancels. Only what you changed is written, the rest of `system.cfg` is left exactly as it was, comments included, and the board reloads the new settings straight away. Passwords show as `********` and are only written when you type a new one. One sysop edits at a time. |
+| `CONFIG` | The settings, page by page. On its own it lists the pages: `board`, `theme`, `limits`, `accounts`, `backup`, `staff`, `network`, `photos`, and one per plugin (`colours` is reached from `theme`). **From 1.2.2 each plugin row says whether it is running**, with a mark in front of its name: nothing at all when it is running, `-` when it is switched off, and `!` when it is switched on in `system.cfg` and still not running, which means this board cannot run it. The third is the one worth having: a plugin that keeps its files on the card cannot start without one, and showing that as "off" would teach a sysop that switching it on is all that is wanted. A key under the list explains whichever marks are on show, and is left out when everything is running. A character rather than colour alone, because plain ASCII has neither colour nor reverse video. `network` is the one page that is mostly not live: the Wi-Fi network, the ports and the Ethernet rows are used from the next restart (`cgnat_local`, `port_map` and `ssh_lines` are live), a passphrase under 8 characters is refused before it is written, and so is a port equal to the backup window's. A network saved here that has not joined within a minute of the restart is given up for the last one that did (1.1.0), so a typo costs a minute. `CONFIG wifi`, its name before 1.1.0, still opens it. `CONFIG limits` opens that page as the same kind of form the user manager uses: Up and Down move, F1 saves, ESC cancels. Only what you changed is written, the rest of `system.cfg` is left exactly as it was, comments included, and the board reloads the new settings straight away. Passwords show as `********` and are only written when you type a new one. One sysop edits at a time. |
 
 `CONFIG` is the sysop's own command: co-sysops do not get it whatever the `[access]` matrix says, because it can change the staff passwords. So are `BACKUP` and `RESTORE`, because a restore replaces the settings and the accounts and a backup holds the Wi-Fi password.
 
@@ -523,7 +523,7 @@ On a running board, edit `system.cfg` through the backup zip ([BACKUP.md](BACKUP
 | `wifi_ssid` | empty | Wi-Fi network name, up to 32 characters; set by Improv, `CONFIG network` or by hand. Empty falls back to `include/secrets.h` on a build that has one. A network that has not joined within 60 s of boot is given up for the last one that did, kept by the board in `userdata/wifi.last` (1.1.0) |
 | `wifi_password` | empty | its passphrase, 8 to 64 characters, or empty for an open network. Used only from the next restart, never live |
 | `port` | `6400` | The port callers dial. Used from the next restart. It cannot be the backup window's port. Takes 1 to 65535; as shipped, `6400`. If callers reach the board from the internet, the forward on your router has to point at the new number too. mDNS, SYS, the console's `dial in` line, Improv's telnet link and announce's default all follow it |
-| `cgnat_local` | `no` | `yes`: `100.64.0.0/10`, the carrier-grade NAT range Tailscale also uses, counts as the board's own network (1.1.1, `CONFIG network`, **CGNAT/Tailscale LAN**, `CGNAT` at 40 columns). It trusts everybody behind the same carrier NAT, not only your own Tailscale devices, which is why it is off. It moves every "local" rule at once: the published default password's local-only rule, a second sysop taking sysop in place, and the backup window's port. Live, where the rest of that page waits for the next restart (`ssh_lines` on an S3 is the other live one) |
+| `cgnat_local` | `no` | `yes`: `100.64.0.0/10`, the carrier-grade NAT range Tailscale also uses, counts as the board's own network (1.1.1, `CONFIG network`, **CGNAT/Tailscale LAN**, `CGNAT` at 40 columns). It trusts everybody behind the same carrier NAT, not only your own Tailscale devices, which is why it is off. It moves every "local" rule at once: the published default password's local-only rule, a second sysop taking sysop in place, and the backup window's port. Live, where most of that page waits for the next restart (`port_map`, and `ssh_lines` on an S3, are the other live ones) |
 | `camera` | empty | The camera a bare `SNAPSHOT` uses, by the name `CAMERA` shows (1.2.0, `CONFIG photos`, **Default camera**; `CONFIG cameras` still opens it). Empty, or a name not on the air just now: the built-in camera, else the first that is up |
 | `photos_per_hour` | `10` | Each caller's snaps an hour, every camera together (1.2.0, `CONFIG photos`, **Snaps an hour**, `Per hour` at 40). 1 to 20; the sysop has no limit |
 | `photos_per_day` | `20` | And a day (**Snaps a day**, `Per day`), 1 to 20. A caller's rolling window holds 20, so no limit goes past it |
@@ -545,10 +545,10 @@ On a running board, edit `system.cfg` through the backup zip ([BACKUP.md](BACKUP
 | `call_minutes` | `60` | per-call limit, 0 = unlimited |
 | `day_minutes` | `480` | per-day limit, 0 = unlimited |
 | `backup_port` | `8080` | HTTP port while the backup window is open; never the same as `port` |
-| `ssh_port` | `6422` | S3 boards only (1.1.2): SSH's own port, where the board speaks first, for SyncTERM 1.9 and older. `0` turns it off; SSH still works on `port`. Never the same as `port` or `backup_port` (a file read at boot runs without it and says why). Used from the next restart. `CONFIG network`, last row: **SSH port (SyncTERM)**, `SSH port` at 40 columns |
-| `ssh_lines` | `10` | S3 boards only (1.2.2): the most SSH callers at once, so a sysop can keep the PSRAM for something else. 1 to this board's own figure (10 on every S3 that has SSH), and `0` means that figure. It cannot turn SSH off, and is not meant to: the lowest it goes is 1, and `0` means the board's figure rather than none. `ssh_port`'s own `0` turns off SSH's second port only, never SSH. **Live**, the other row on that page that is: `sshd::boardCap()` reads it at each connection, so lowering it stops the next SSH caller and the callers already on stay until they leave, which is why `HARDWARE` can read `6 of 6` with the note saying `most 4` for a while. Raising it is live too. A board whose PSRAM is short at the moment somebody connects admits fewer whatever this says. A **file** that asks for more than the board takes has that one line lowered to the board's figure and said on the console, not refused, because the same file can be in range on one board and out of range on another and refusing it would throw away the network, the passwords and every plugin section over one number; `CONFIG` still refuses a number out of range, so the sysop who typed it is told. `CONFIG network`, last row: **SSH lines at once**, `SSH lines` at 40 columns |
+| `ssh_port` | `6422` | S3 boards only (1.1.2): SSH's own port, where the board speaks first, for a client that waits to hear the server. It does not help SyncTERM 1.9 and older, which share no cipher with the board (see [CLIENTS.md](CLIENTS.md)). `0` turns it off; SSH still works on `port`. Never the same as `port` or `backup_port` (a file read at boot runs without it and says why). Used from the next restart. `CONFIG network`: **SSH port (SyncTERM)**, `SSH port` at 40 columns |
+| `ssh_lines` | `10` | S3 boards only (1.2.2): the most SSH callers at once, so a sysop can keep the PSRAM for something else. 1 to this board's own figure (10 on every S3 that has SSH), and `0` means that figure. It cannot turn SSH off, and is not meant to: the lowest it goes is 1, and `0` means the board's figure rather than none. `ssh_port`'s own `0` turns off SSH's second port only, never SSH. **Live**, as `cgnat_local` and `port_map` on that page are: `sshd::boardCap()` reads it at each connection, so lowering it stops the next SSH caller and the callers already on stay until they leave, which is why `HARDWARE` can read `6 of 6` with the note saying `most 4` for a while. Raising it is live too. A board whose PSRAM is short at the moment somebody connects admits fewer whatever this says. A **file** that asks for more than the board takes has that one line lowered to the board's figure and said on the console, not refused, because the same file can be in range on one board and out of range on another and refusing it would throw away the network, the passwords and every plugin section over one number; `CONFIG` still refuses a number out of range, so the sysop who typed it is told. `CONFIG network`: **SSH lines at once**, `SSH lines` at 40 columns |
 | `ethernet` | `yes` | Boards with an Ethernet port only (the Waveshare ESP32-S3-ETH, 1.1.2). `yes`: the wire first, over DHCP; Wi-Fi joins only when Ethernet has had no address for 10 s from boot or 3 s after losing it, and stands down again when it comes back. Callers on the interface that went away are dropped; the listeners answer on both. `no`: Wi-Fi alone, the Ethernet chip left off. Used from the next restart. SYS shows the interface in use (`Ethernet 100 Mb/s full duplex`, Wi-Fi `standby`), HARDWARE lists it. `CONFIG network`: **Ethernet first**, `Ethernet` at 40 columns. Set up Wi-Fi as well: the wire carries callers and is the steadier connection, Wi-Fi is the fallback and is what the sats need. From 1.2.1 Wi-Fi joins beside the wire (`wifi_with_ethernet`) and the table above is that setting's `no` |
-| `wifi_with_ethernet` | `yes` | Boards with an Ethernet port only (1.2.1). `yes`: with `ethernet = yes` and a network set, Wi-Fi joins as well as the wire and stays joined, so the radio is on the router's channel and the link's sats pair. The wire stays the board's address: the default route is the wire's while it has an address and the station's otherwise, `<hostname>.local` answers with the wire's address while it has one, and announce's heartbeats leave by it. A caller may still dial the Wi-Fi address; neither interface coming or going drops a caller on the other. While the wire has an address, a Wi-Fi network that will not answer is redialled at once after the first drop; then a failure that cannot fix itself (a wrong password, a handshake timeout) waits 30 s, doubling to 5 minutes (one console line a try), and an access point that has gone is tried every 15 s (said once), so the sats are back soon after the router. The last-good-network fallback waits until the wire goes. `no`: the 1.1.2 behaviour above, Wi-Fi standing by unjoined while the wire has an address (and the link cannot reach a sat then). SYS shows both interfaces (`Wi-Fi <network> beside the wire`, its signal and channel, `Address ... Ethernet`, `Wi-Fi IP`), HARDWARE lists `Wi-Fi` after Ethernet while it is joined, and ANNOUNCE says `Sent from <address>, Ethernet` or `Wi-Fi`. SATS and CONFIG sats say `On Ethernet, but Wi-Fi hasn't joined: sats can't pair. See CONFIG network.` (`Wi-Fi not joined` at 40) only when the station is not joined. Used from the next restart. `CONFIG network`, last row: **Wi-Fi beside wire**, `Wi-Fi too` at 40 columns |
+| `wifi_with_ethernet` | `yes` | Boards with an Ethernet port only (1.2.1). `yes`: with `ethernet = yes` and a network set, Wi-Fi joins as well as the wire and stays joined, so the radio is on the router's channel and the link's sats pair. The wire stays the board's address: the default route is the wire's while it has an address and the station's otherwise, `<hostname>.local` answers with the wire's address while it has one, and announce's heartbeats leave by it. A caller may still dial the Wi-Fi address; neither interface coming or going drops a caller on the other. While the wire has an address, a Wi-Fi network that will not answer is redialled at once after the first drop; then a failure that cannot fix itself (a wrong password, a handshake timeout) waits 30 s, doubling to 5 minutes (one console line a try), and an access point that has gone is tried every 15 s (said once), so the sats are back soon after the router. The last-good-network fallback waits until the wire goes. `no`: the 1.1.2 behaviour above, Wi-Fi standing by unjoined while the wire has an address (and the link cannot reach a sat then). SYS shows both interfaces (`Wi-Fi <network> beside the wire`, its signal and channel, `Address ... Ethernet`, `Wi-Fi IP`), HARDWARE lists `Wi-Fi` after Ethernet while it is joined, and ANNOUNCE says `Sent from <address>, Ethernet` or `Wi-Fi`. SATS and CONFIG sats say `On Ethernet, but Wi-Fi hasn't joined: sats can't pair. See CONFIG network.` (`Wi-Fi not joined` at 40) only when the station is not joined. Used from the next restart. `CONFIG network`: **Wi-Fi beside wire**, `Wi-Fi too` at 40 columns |
 | `port_map` | `no` | **Every board** (1.2.2). `yes`: the board asks the router on its own network to forward its ports to it, so you never open a router menu. It asks in PCP (RFC 6887) first, falls back to NAT-PMP (RFC 6886), both UDP to the router on port 5351, and then to **UPnP IGD** (1.2.2), which is the one most consumer routers have: an SSDP search, then the router's own device description, then SOAP to the control service named in it. A router's own menu usually calls the whole family **UPnP** or **NAT-PMP**. Where it works the result is exactly a port forward you made by hand: direct, nobody in the middle. It maps the telnet port and, on a board with one, the SSH port, **never the backup window's**. A mapping is a lease: 7200 s is asked for and it is renewed at half of whatever the router granted, and a router that restarts and forgets is noticed from its own clock and asked again at once. A UPnP router that will only make a mapping that never expires is given one, shown as `Lease none` rather than as a figure, and re-asked hourly anyway; **that one stays in the router until you switch this setting off while the board is running**, so a board unplugged for good leaves a forward behind, exactly as a forward you made by hand would. A lease is always asked for first, so this only happens on a router that refuses leases. A UPnP router that says the outside number belongs to another machine on your network is asked for the next two numbers up, and `ANNOUNCE` then publishes whichever it got, **and goes on publishing it if the mapping lapses** (1.3.0): before, a lapse sent the board's own port again, which on that router is the other machine's. A change in the published port sends a heartbeat at once rather than at the next interval. Switching `port_map` off, or a different router, forgets it. **It does nothing behind carrier-grade NAT**, and the board says so plainly instead of claiming to be reachable. Off as shipped, because some sysops have turned this off in the router on purpose. `CONFIG network`: **Have router forward**, `Port map` at 40 columns, with a read-only **What the router did** row under it (`Mapped` at 40). `PORTMAP` has the detail. Live: a save acts at once and asks the router there and then |
 | `backup_window_minutes` | `5` | how long one button press keeps the window open (1..60) |
 | `backup_button_gpio` | `0` | button pin, active low (BOOT on dev boards), -1 = no window. Refused: 6 to 11 (flash) and pins the chip does not have (20, 24, 28 to 31 on the WROOM) |
@@ -638,8 +638,9 @@ board, is the only way.
 
 ### Plugins
 
-Ten plugins ship with the firmware on every board, the panel and the
-camera besides on the boards that have them, plus an `example` plugin that is the
+Ten plugins ship with the firmware on every board, `hamradio` besides on
+every board but the ESP32-CAM, and the panel and the camera on the boards
+that have them, plus an `example` plugin that is the
 template for writing your own ([PLUGINS.md](PLUGINS.md)):
 
 | Plugin | What it does | Defaults |
@@ -654,10 +655,11 @@ template for writing your own ([PLUGINS.md](PLUGINS.md)):
 | `lights` | a disk light and a strip of 1 to 16 pixels (WS2812B) for a board in a case | `sysop` throughout |
 | `panel` | the board's own display as a status panel (boards with one only) | `sysop` throughout |
 | `camera` | photos from the board's own camera, into their own file areas (camera boards only) | `read = all`, `write = staff`, `admin = sysop` |
+| `hamradio` | 1.3.0. Packet radio callers through a KISS TNC ([HAM.md](HAM.md)); not on the ESP32-CAM | `read = all`, `write = all`, `admin = staff` |
 | `link` | 1.2.0. The µnleashed link: ESP-NOW to paired devices beside the board ([LINK.md](LINK.md)) | `read = staff`, `write = staff`, `admin = sysop` |
 | `doors` | 1.2.0. Doors on a door sat over the link | `read = users`, `write = users`, `admin = sysop` |
 
-Chat, `sd` and `info` are on by default, even with no section in `system.cfg`; `enabled = no` turns any of them off. `files` is also on by default once a card is mounted and an area is configured. `sd` on a board with no card costs one failed mount at boot and then nothing. `forums`, the serial bridge, `announce`, `lights` and `camera` wait to be switched on: `forums` because a sysop sets the topic areas up first, the serial bridge and the lights because they need wiring, `announce` because it is the one thing that talks out, and `camera` because even a board built with one should have a sysop's say before it starts taking photos. On a board whose pixel and display are part of the board (the Waveshare S3), `lights` and `panel` are on as shipped. Turning any of them off costs nothing: no commands, no hooks, no memory.
+Chat, `sd` and `info` are on by default, even with no section in `system.cfg`; `enabled = no` turns any of them off. `files` is also on by default once a card is mounted and an area is configured. `sd` on a board with no card costs one failed mount at boot and then nothing. `forums`, the serial bridge, `announce`, `lights`, `camera`, `hamradio`, `link` and `doors` wait to be switched on: `forums` because a sysop sets the topic areas up first, the serial bridge and the lights because they need wiring, `announce` because it is the one thing that talks out, and `camera` because even a board built with one should have a sysop's say before it starts taking photos. On a board whose pixel and display are part of the board (the Waveshare S3), `lights` and `panel` are on as shipped. Turning any of them off costs nothing: no commands, no hooks, no memory.
 
 The SD card is optional and the board is complete without one. What goes on
 it is the things that grow without limit and can be lost: file areas, message
@@ -677,7 +679,13 @@ clk     = 18
 miso    = 19
 screens = yes       ; screens on the card override the stock set, per file
 nightly = no        ; yes: a full backup on the card at 03:00, the last 7 kept
+speed   = 20000     ; the card's bus, kHz, 400 to 40000: lower it for long wires
 ```
+
+The four pins and the 20,000 kHz are the reference board's. A board with a
+slot of its own ships with its slot's wiring; where the slot is SDMMC (the
+Freenove) the pin lines are ignored, and on the Waveshare 4.3B `cs` is,
+because chip select is on that board's I2C expander.
 
 `nightly` (1.1.0, `Nightly` on `CONFIG sd`) makes a full backup into the
 card's `backup` folder every night at 03:00 local time, named
@@ -1047,10 +1055,12 @@ cut the power altogether. So wire the strip to stand on its own:
 
 #### panel
 
-Boards with a display only: the Waveshare ESP32-S3-LCD-1.47's 1.47" ST7789
-(1.1.0). On any other board there is no such plugin, no page and no
-command. On as shipped, portrait with the plug at the top, laid out like a
-phone's status bar over two lists, top to bottom:
+Boards with a display only (the list is at `PANEL`, under Sysop screens
+above). On any other board there is no such plugin, no page and no command.
+What follows is the Waveshare ESP32-S3-LCD-1.47's 1.47" ST7789 (1.1.0), the
+first of them; where the 4.3B and the Touch-LCD-2 differ is further down. On
+as shipped, portrait with the plug at the top, laid out like a phone's
+status bar over two lists, top to bottom:
 
 - The bar: the board's name, the address and port to dial, and the uptime
   with the SD card's free space, in turn, 3 s each with a fade between.
@@ -1248,9 +1258,11 @@ the same panel on a 2" 240 by 320 glass with touch and a camera, drawn to
   more; the 4.3B's and the Guition's light bars span it.
 - **The rail under the header is a load line**, 2 px tall (1 on the 4.3B,
   doubled by the glass). Four times a second the panel reads how much of the
-  time the BBS loop spent working: blue under 15%, green to 40%, yellow to
-  75% or a single pass of 25 ms, red above that or for a slow pass, held two
-  seconds. The moving dot wears that colour and paints the rail behind it,
+  time the BBS loop spent working and shows it as a shade: plain blue under
+  15%, then blending through green, reached at 40%, to yellow just short of
+  75%. A single pass of 25 ms turns it yellow for a second. Red, at 75% or
+  for a slow pass, comes in at once rather than blending, is drawn thicker,
+  and is held two seconds. The moving dot wears that colour and paints the rail behind it,
   so a lap of the rail (7 to 19 s, by the glass) is the last few seconds of
   load, newest just left of the dot. Grey means no reading yet, after a
   start, silent mode, a skin or waking from sleep. A busy strip effect
@@ -1261,7 +1273,8 @@ A value out of range is logged and the default is kept. An upload with a bad val
 #### camera
 
 Camera boards only (the Freenove ESP32-WROVER CAM, the AI-Thinker
-ESP32-CAM and the Waveshare ESP32-S3-Touch-LCD-2's OV5640, as shipped). `SNAPSHOT`
+ESP32-CAM, the Waveshare ESP32-S3-Touch-LCD-2 and the Waveshare
+ESP32-S3-ETH). `SNAPSHOT`
 takes a photo for a caller; the board can also take one of its own on a
 timer (the timelapse), or on request from another plugin later (a motion
 sensor). Bringing the sensor up, taking the frame, drawing the watermark and
@@ -1523,7 +1536,8 @@ backup: a restored board pairs its devices again. SYS and HARDWARE have a
 #### hamradio
 
 1.3.0. Packet radio callers through an RS-232 TNC in KISS mode; the board
-runs AX.25 itself. Off as shipped, and no calls with `lines = 0`. HAM.md has
+runs AX.25 itself. On every board but the AI-Thinker ESP32-CAM, which is
+built without it. Off as shipped, and no calls with `lines = 0`. HAM.md has
 the wiring, the keys (`call`, `tnc`, `init`, `rx`, `tx`, `baud`, `lines`,
 `cols`, `air_window`, `air_paclen`, `air_txdelay`, `air_persist`,
 `air_slot`, `air_duplex`, `beacon_text`, `beacon_min`, `third_party`) and how
@@ -1554,9 +1568,41 @@ back. Off as shipped; needs the link on.
 | `UPLINK n` | users | Goes into door n: `--> Uplinking to shed...`, then `--> Home is Ctrl-C three times.` Everything typed goes to the door, and everything it sends comes to the terminal as it is. Back at the prompt, with `--> Back home.`, when the door finishes (its own words first), when the call's time runs out (the door is told with fifteen seconds left and has ten to save; `--> Time's up.`), when the sat goes quiet (`--> Lost the signal.`), or on **the home key: the break key three times within a second and a half** (Ctrl-C on a PC terminal, RUN/STOP on PETSCII), which always works. |
 | `UPLINK name` | users | Goes into the door of that name, or to the sat of that name: straight in when it has one door, its doors listed when it has more. Any case. A door's name is tried before a sat's. |
 
+#### forums
+
+Each forum is one `topic` line in `[plugin:forums]`, `topic1` to `topic16`, and
+`CONFIG forums` has a button for each, with the seven parts as fields:
+
+```
+[plugin:forums]
+enabled = yes
+topic1 = general | General | Anything goes
+topic2 = news | News | From the sysop | all | co1 | users | sysop
+```
+
+The parts are `key | name | about | read | start | reply | mod`. The key is the
+forum's folder on the card (letters, digits, `_` and `-`, up to 12), the name
+up to 24 characters and the about line up to 40. `start` is who may open a
+subject and `reply` who may answer one, so the second line above is staff
+posting news that any account may answer. A level left out falls back: read
+and reply to the plugin's `read` and `write`, start to that forum's own reply,
+mod to the plugin's `admin`.
+
+#### info
+
+The ten information pages. `page0` to `page9` in `[plugin:info]` hold each
+page's title and who may read it; the text is written on the board with
+`INFO n EDIT`, up to 1,536 characters. `CONFIG info` has a button for each.
+
+```
+[plugin:info]
+page0 = House rules          ; a title of up to 24 characters
+page1 = Staff notes | staff  ; and who may read it, else the plugin's read level
+```
+
 ### [access] matrix
 
-Keep this section last in the file: every line after `[access]` is a matrix row. `X` = allowed, `-` = denied. The SYSOP column is for reference only, since the sysop always has everything. Rows you leave out keep the defaults shown here.
+Every line after `[access]` is a matrix row until the next `[section]` line, so no `key = value` line may follow it there. `X` = allowed, `-` = denied. The SYSOP column is for reference only, since the sysop always has everything. Rows you leave out keep the defaults shown here.
 
 ```
 [access]
@@ -1588,6 +1634,6 @@ USERS          X      X    -
 | `DASH` | `DASH`, `DASH n` |
 | `USERS` | `USERS`, `USER ADD/EDIT/DEL`, private fields in `WHOIS` |
 
-The boot log prints each level's permission bits (`cfg: sysop on co1 off perms 0x1bf ...`) so you can confirm what loaded. Bad rows are logged and skipped.
+The boot log prints each level's permission bits (`cfg: sysop on  co1 off perms 0x7bf ...`) so you can confirm what loaded. A bad row is skipped at boot and the rest is used; a `CONFIG` save or a restore refuses a file that has one, naming the line.
 
 `flashall` and `uploadfs` rewrite the storage partition, which holds the screens. The live config and the accounts are on `userdata` and the caller log is on `logs`, so neither is touched. A backup is still worth having before a big change, and it is the only way back if you move a partition, because that needs a full erase.

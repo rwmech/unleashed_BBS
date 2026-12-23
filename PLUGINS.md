@@ -14,6 +14,8 @@ source. See the LICENSE file for terms.
 
 # Plugins
 
+Applies to versions: firmware 1.3.0., plugin API 1.3.
+
 A plugin that files anything under a caller's handle must implement `onRename(old, new)`, because a handle is a display name and can change. Chat learned this the hard way: its mailbox and its room ban list were both keyed by handle, so renaming somebody hid their own unread mail from them and walked them straight out of a ban, and neither failure said anything at all. The hook is called after `users.txt` has been written and only when that write succeeded.
 
 A plugin is how a feature bolts onto the BBS: GPIO, a serial bridge, chat, a door. Plugins are compiled into the firmware and switched on in `system.cfg`, so a board only carries what it uses, and a new plugin arrives as new firmware (over the air, once OTA lands).
@@ -37,9 +39,10 @@ greeting = howdy     ; the plugin's own keys
 - The access ladder is `all`, `users`, `staff`, `co2`, `co1`, `sysop`, and `none`. `all` includes guests, `users` means an account, `staff` is any staff level, and `co1` means co-sysop 1 and up.
 - Defaults when a line is missing: `read = all`, `write = staff`, `admin = sysop`.
 - A plugin that isn't `enabled` never starts, and its commands don't exist.
-- A plugin marked `PF_ON` in its descriptor is on without a section at all, and `enabled = no` turns it off. Chat and `sd` ship that way; everything else waits to be switched on.
+- A plugin marked `PF_ON` in its descriptor is on without a section at all, and `enabled = no` turns it off. Chat, `sd` and `info` ship that way, `files` runs once there is a card and an area, and `panel` and `lights` are on where the display and the pixel are part of the board; everything else waits to be switched on.
 - `PF_EARLY` starts a plugin before the ones without it. It exists for a plugin that provides something another plugin's requirements are checked against: `sd` mounts the card, and whether a `PF_SD` plugin may start is decided by whether a card is mounted. Leaving that to the order of the registry table would work and would be invisible, which is the kind of dependency that survives until somebody tidies the list alphabetically.
 - `PF_FAST` (1.1.0) calls the plugin's `tick` every 20 ms (`BBS_PLUGIN_FAST_MS`) instead of every 250, for a plugin that draws something that moves: the lights, at fifty frames a second. A flag rather than a new hook, because a hook is a field appended to every descriptor in the tree and this is the same hook called more often. `tick` still must never block.
+- `PF_KEEP` (1.3.0) leaves the plugin running through a save of somebody else's page, a core page or a restore; only a change to its own section restarts it. For a plugin that reads no core setting and whose restart costs people their calls: `hamradio` is the one that has it.
 
 Staff can see the state of every plugin with `PLUGINS`:
 
@@ -56,12 +59,14 @@ Disk free 612K, reserve 32K
 |---|---|
 | `chat` | one chat room, DDial style (`#2:Daytona) hi`), room commands, moderation and the message system. On by default. Its own doc: [CHAT.md](CHAT.md). |
 | `announce` | tells a directory server the board exists, so callers can find it, and learns the board's public address back. Also sends the directory's badges: the chip and the flash its image can use (`plat::hardware`), the terminals, the guest setting, which of chat, mail, forums and files work (the last two only with a card mounted), and the sysop's `support` and `interests`. Off by default, sends nothing about callers. Its own doc: [ANNOUNCE.md](ANNOUNCE.md). |
-| `serial` | shares a serial device: one operator with `write`, any number of watchers with `read` |
+| `serial` | shares a serial device: one operator with `write`, any number of watchers with `read`. Or, with `mode = caller` (1.3.0), a caller line: a terminal or a modem on the port is a caller. COMMANDS.md has both |
+| `hamradio` | 1.3.0. Packet radio callers through a KISS TNC, on every board but the ESP32-CAM (`BBS_HAS_HAM`). Its own doc: [HAM.md](HAM.md) |
+| `panel` | the board's own display as a status panel (boards with one only, `BBS_HAS_LCD`). COMMANDS.md, `panel` under Plugins |
 | `sd` | mounts an optional SD card over SPI and lets its `screens` folder override the stock screens, per file. On by default; costs one failed mount at boot on a board with no card. |
 | `files` | publishes folders on the card as file areas, with XMODEM/YMODEM download and upload. Needs a card, so it does not start on a cardless board. |
 | `forums` | topic message boards on the card: forums, subjects, replies. Needs a card; a sysop switches it on once the topic areas are set up. |
 | `info` | the ten information pages a sysop writes (`INFO` / `I`, `/i` in the room). On by default, no card needed. |
-| `lights` | two WS2812B outputs on the RMT peripheral (`plat::pixels*`): a drive light fed by `plat::diskPulse`, with PC, 1541, Disk II and breathing styles, and a strip of ten showing the caller lines, a Hayes front panel, several retro effects, or a colour and effect per pixel. Brightness is a percentage per output with a hard ceiling of 30. `PF_FAST`; off until switched on and given pins. `LIGHTS` shows what each output was last sent, which is also how the host tests read the pixels. |
+| `lights` | two WS2812B outputs on the RMT peripheral (`plat::pixels*`): a drive light fed by `plat::diskPulse`, with PC, 1541, Disk II and breathing styles, and a strip of 1 to 16 showing the caller lines, a Hayes front panel, several retro effects, or a colour and effect per pixel. Brightness is a percentage per output, 1 to 100, and CONFIG asks before it saves one over 30. `PF_FAST`; off until switched on and given pins. `LIGHTS` shows what each output was last sent, which is also how the host tests read the pixels. |
 | `example` | the template, and what the tests drive |
 | `camera` | photos from the board's own camera (camera boards only, `BBS_HAS_CAMERA`): `SNAPSHOT` for a caller, a timelapse of its own, into the Photos and Timelapse file areas. Needs a card and a board wired for a sensor, so it neither starts nor exists in the binary on any other board. Its own doc: COMMANDS.md, `camera` under Plugins. |
 | `link` | 1.2.0. The µnleashed link: ESP-NOW to devices beside the board (a camera satellite, a door sat), paired by the sysop (`LINK PAIR`), every frame sealed with AES-CCM. Off until switched on. `PF_FAST`. The family table other plugins speak through (below). Its own doc: [LINK.md](LINK.md). |
@@ -77,6 +82,7 @@ extern const Plugin kExamplePlugin = {
     start, stop, tick,
     nullptr, nullptr, nullptr,      // onConnect, onLogin, onLogoff
     onKey,
+    nullptr,                        // status
     kCommands, sizeof(kCommands) / sizeof(kCommands[0]),
 };
 ```
@@ -90,7 +96,9 @@ list, in the order `Plugin` declares them, because the struct is filled
 positionally: a field inserted anywhere but the end silently shifts every
 one after it. A descriptor written before a hook existed still compiles and
 simply offers none of it, which is why new hooks are always appended, never
-inserted.
+inserted. Three pairs in the struct are tables rather than hooks: `info` comes
+first, `commands` and `commandCount` sit after `status`, and `settings` and
+`settingCount` after those.
 
 | Hook | When |
 |---|---|
@@ -148,12 +156,13 @@ CONFIG holds a value of up to `kSettingMax` characters (120, `plugin.h`); a
 `cap` above that is cut to it on the form. A plugin whose values can be longer
 should `static_assert` against it, as announce does for its description.
 
-The eleventh and twelfth, `warnAbove` and `warn` (1.1.0), are for a `PS_NUM`
+The eleventh to thirteenth, `warnAbove`, `warn` and `warnShort` (1.1.0), are for a `PS_NUM`
 that CONFIG takes up to `hi` but asks about past a level. Saving a changed
 value above `warnAbove` puts one question to the sysop for the whole page,
 naming every such row with the first one's `warn` after it:
-`Strip % over 30: ten pixels can draw more than USB gives. Save anyway? (y/N)`
-at 80 columns, the names alone inside 38 at 40. Y saves; anything else leaves
+`Strip % over 30 may brown out the board without a 5 V supply. Keep it? (y/N)`
+at 80 columns, and with `warnShort` at 40,
+`Strip %>30: brownout risk. Keep? (y/N)`. Y saves; anything else leaves
 the page open with nothing saved, and plain ASCII asks the row again. `warn`
 null, as every row but two ships, means the row never asks. The lights'
 brightness rows are the example:
@@ -161,21 +170,31 @@ brightness rows are the example:
 ```c
 { "strip_bright", "Strip %", PS_NUM, 1, 100, 3, "White at 10 is 60 mA; at 30, 180 mA.", nullptr,
   "Strip brightness %", "Ten pixels in white: 60 mA at 10, 180 mA at 30, 600 mA at 100. Over 30 asks.",
-  30, "ten pixels can draw more than USB gives." },
+  30, "may brown out the board without a 5 V supply.", "brownout risk. Keep?" },
 ```
+
+The fourteenth and last, `check` (1.3.0), is a function for a value no range
+can describe: `bool check(const char* value, char* why, size_t n, bool wide)`.
+CONFIG calls it only for a row being changed, after its own checks. Return
+false and the save is refused with `why` on the status line, so write it for
+the width: 78 characters when `wide` is true, 38 when it is not. Null, as
+almost every row ships, accepts anything. Announce's token row is the example:
+it takes exactly 32 hex characters.
 
 The question comes from `Form::ask`, which any form owner can use: it asks on
 the status line (or on a line of its own in plain ASCII) and the next Save is
 the answer, with `Form::takeConfirmed()` true once.
 
-`kind` is `PS_TEXT`, `PS_NUM`, `PS_YESNO`, `PS_INFO`, `PS_PIN` or `PS_OPTNUM`.
+`kind` is `PS_TEXT`, `PS_NUM`, `PS_YESNO`, `PS_INFO`, `PS_PIN`, `PS_OPTNUM`,
+`PS_CYCLE`, `PS_PAGE` or `PS_GROW` (the last three are below).
 `PS_OPTNUM` is a `PS_NUM` that may also be saved empty, written as an empty
 value, which the plugin reads as its own default; `setting()` should return
 empty while the file does not set it, so the form shows the blank that means
 "default". It is its own kind because an empty value parses as 0, and on a
 `PS_NUM` whose range starts at 0 that would quietly mean something. `PS_PIN` is a
-GPIO number: numeric like `PS_NUM`, with -1 meaning none, and CONFIG refuses
-pins 6 to 11 because on the WROOM they are wired to the flash chip. `PS_INFO` is shown but
+GPIO number: numeric like `PS_NUM`, taking -1 only where the range starts there, and CONFIG
+refuses the chip's flash pins (6 to 11 on the WROOM), pins the chip does not
+have and pins the board has wired to something. `PS_INFO` is shown but
 never editable and never written back, for a value the plugin does not own:
 announce's `name` setting shows the board's name, which belongs to
 `board_name` on the core, rather than opening a second editable field that
@@ -212,7 +231,7 @@ Three more, from the lights plugin (1.1.0):
   same buffer.
 - `PS_PAGE` is a button to a page of its own, holding every setting whose key
   is this one's followed by a number or an underscore (`led` holds `led1` to
-  `led10`, chat's `color` holds `color_node` to `color_action`); those rows
+  `led16`, chat's `color` holds `color_node` to `color_action`); those rows
   are left off the plugin's main page. For a plugin with more rows than a
   form holds: sixteen, less the four the core puts first. The button's text is
   the plugin's `setting()` for the key. Escape on the page, or saving it, comes
@@ -416,7 +435,8 @@ a board's firmware at a pinned commit, without an edit to the core. LINK.md,
 - It states the plugin API it was written against with
   `UNLEASHED_PLUGIN_API(1, 0);` in one of its sources. `BBS_PLUGIN_API_MAJOR`
   and `BBS_PLUGIN_API_MINOR` in `plugin.h` are the core's: the minor goes up
-  with anything added that a plugin may use (1.0 is 1.2.0's), the major only
+  with anything added that a plugin may use (1.0 was the first; `plugin.h`
+  lists what each added, up to 1.3), the major only
   for a break. A plugin that needs a newer core fails to compile with a
   sentence saying so.
 - Its sources include the core's headers from `src/`:
