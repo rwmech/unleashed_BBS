@@ -23767,7 +23767,7 @@ HAM_BOARD = "N0CALL-10"          # the board's own call in these tests
 HAM_PASS = "kx7Rtq2m"            # Hamtest's radio passphrase
 
 
-def ham_board(port, model="kiss", lines=2, extra="", users_extra="", edits=None, env=None):
+def ham_board(port, model="kiss", lines=2, extra="", users_extra="", edits=None, env=None, no_users=False):
     """A fake TNC and a board copy talking to it. Returns (tnc, tmp, proc),
     the TNC already accepted and in KISS, or (tnc, tmp, proc) with
     tnc.conn None when the board never came."""
@@ -23778,6 +23778,8 @@ def ham_board(port, model="kiss", lines=2, extra="", users_extra="", edits=None,
     cfg = tmp / "data" / "user" / "system.cfg"
     cfg.write_text(cfg_with(cfg.read_text(), edits or {}) + "\n[plugin:hamradio]\nenabled = yes\n"
                    f"call = {HAM_BOARD}\ntnc = {model}\nlines = {lines}\n{extra}")
+    if no_users:
+        (tmp / "data" / "user" / "users.txt").unlink(missing_ok=True)
     if users_extra:
         u = tmp / "data" / "user" / "users.txt"
         u.write_text((u.read_text() if u.exists() else "") + "\n" + users_extra)
@@ -24224,6 +24226,157 @@ def test_ham_hangup_strikes():
     return ok
 
 
+def test_ham_blank_answer():
+    """An Enter at the passphrase question is not a wrong answer (1.3.0).
+
+    Terminals, and people, send a CR as the link comes up. It was compared as
+    an answer: "Wrong." and a lockout strike before a letter was typed, and
+    three of them hung up. Also that SYS counts the test's own TNC socket as
+    the board's. Both catches: they fail on the code before."""
+    print("Packet radio: an empty line at the passphrase question")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    tnc, tmp, proc = ham_board(PORT + 4420, users_extra=ham_account())
+    began = time.time()
+    ok = True
+    try:
+        st = tnc.station("N0CALL-5")
+        ok &= check("the station connects", st.connect())
+        st.send(b"\r")                            # as the link came up, before the question
+        ok &= check("it is asked its letters", st.expect(b"Passphrase letters", 20))
+        for _ in range(2):
+            st.send(b"\r")
+            tnc.pump(0.3)
+        quiet = not st.expect(b"Wrong", 3)
+        ok &= check("three empty lines are not wrong answers", quiet and st.state == "connected")
+        if quiet:
+            ham_answer(st, HAM_PASS)
+        ok &= check("and the letters still log in", st.expect(b"Welcome", 20))
+        st.disconnect()
+
+        st = tnc.station("N0CALL-6")
+        st.connect()
+        st.expect(b"Passphrase letters", 20)
+        for _ in range(6):
+            st.send(b"\r")
+            tnc.pump(0.4)
+        ok &= check("a station that sends only empty lines is let go",
+                    st.expect(b"No answer", 15) and st.wait_closed(30))
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+        # The board judges its sockets over a whole 30 s of its own clock.
+        while time.time() < began + board_secs(66) and "that nothing on the board holds" not in copy_text(tmp):
+            tnc.pump(0.2)
+        ok &= check("the TNC's socket is not called a stray one",
+                    "that nothing on the board holds" not in copy_text(tmp))
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_claim_cleared():
+    """Staff take a callsign off an account that should not have it (1.3.0).
+
+    Nothing said whose account carried the call, and on plain ASCII, where
+    Enter keeps what a row holds, nothing could empty the row. Now USER EDIT
+    names the account and a lone "-" is none. And a station in the middle of
+    answering for a call taken off the account is not let in on it. Catches,
+    all three. The right account is named after the call, as such accounts
+    are, which is the case where the wrong account could be named."""
+    print("Packet radio: staff clear a claimed callsign")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    port = PORT + 4424
+    other = "[N0CALL]\nname = R\nemail = r@example.com\nlevel = user\nid = 900002\n\n"
+    tnc, tmp, proc = ham_board(port, users_extra=ham_account() + other)
+    users_txt = tmp / "data" / "user" / "users.txt"
+    ok = True
+
+    def stored(handle):
+        m = re.search(r"\[" + handle + r"\](.*?)(?=\n\[|\Z)", users_txt.read_text(), re.S)
+        return dict(re.findall(r"^(callsign|rf_pass) = (.*)$", m.group(1), re.M)) if m else {}
+
+    def edit(c, handle, call):
+        """USER EDIT in line mode: Enter to the call's row, the call, Enter to Save."""
+        c.buf.clear()
+        c.send(b"user edit " + handle + b"\r")
+        if not c.wait_for(b"EDIT ACCOUNT", 6):
+            return False
+        for _ in range(16):
+            c.pump(0.3)
+            if re.search(rb"allsign(?: \[[^\]]*\])?: $", plain(c.buf)):
+                break
+            c.send(b"\r")
+        c.buf.clear()
+        c.send(call + b"\r")
+        for _ in range(12):
+            c.pump(0.3)
+            if re.search(rb"saved|That call|A call like|call is", plain(c.buf)):
+                break
+            c.send(b"\r")
+        return True
+
+    try:
+        c = Caller(ansi=False, port=port)
+        c.wait_for(b"HIT DEL OR BACKSPACE", 8)
+        c.send(b"\x08")                                    # plain ASCII
+        ok &= check("a sysop is on, plain ASCII", c.wait_for(b"Enter your handle", 12) and login(c, "HamClaims"))
+        c.send(b"bye testsysop\r")
+        c.wait_for(b"SysOp node", 6)
+        c.pump(0.5)
+        edit(c, b"N0CALL", b"N0CALL")
+        ok &= check("a call already claimed is refused, and the account named",
+                    b"That call is Hamtest's" in plain(c.buf))
+        c.send(b"\x1b")
+        c.pump(0.6)
+
+        st = tnc.station("N0CALL-5")
+        st.connect()
+        ok &= check("a station of that call is asked for Hamtest's letters",
+                    st.expect(b"Hello Hamtest.", 20) and st.expect(b"Passphrase letters", 10))
+        edit(c, b"Hamtest", b"-")
+        ok &= check("a lone - takes the call off, and its passphrase",
+                    b"saved" in plain(c.buf) and stored("Hamtest") == {})
+        ham_answer(st, HAM_PASS)
+        ok &= check("the letters no longer log that station in",
+                    st.expect(b"not on the account now", 15) and st.wait_closed(30))
+        edit(c, b"N0CALL", b"N0CALL")
+        ok &= check("and the call can go where it belongs", stored("N0CALL").get("callsign") == "N0CALL")
+        c.close()
+        ok &= check("no AX.25 the spec forbids", not tnc.violations)
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
+def test_ham_takes_no_calls():
+    """No radio lines, or a closed board with no accounts yet: nobody gets in
+    by radio (1.3.0). With Lines 0 the SABM was answered as if there were a
+    line, and a new board that is closed until its sysop opens it let a radio
+    caller in as a guest. Catches, both."""
+    print("Packet radio: a board that takes no radio calls")
+    if HOST not in ("127.0.0.1", "localhost"):
+        print("  SKIP  needs the host build")
+        return True
+    ok = True
+    tnc, tmp, proc = ham_board(PORT + 4428, lines=0)
+    try:
+        st = tnc.station("Q0TEST-1")
+        ok &= check("Lines 0: a call is answered DM", not st.connect(8) and st.refused)
+    finally:
+        ham_done(tnc, tmp, proc)
+    tnc, tmp, proc = ham_board(PORT + 4432, edits={("", "closed"): "yes"}, no_users=True)
+    try:
+        st = tnc.station("Q0TEST-1")
+        ok &= check("a closed board with no accounts says so and hangs up",
+                    st.connect() and st.expect(b"Closed by the sysop", 15) and st.wait_closed(30))
+        ok &= check("and nobody was a guest", "guest login" not in copy_text(tmp))
+    finally:
+        ham_done(tnc, tmp, proc)
+    return ok
+
+
 def test_ham_lossy():
     """Frames lost on the air both ways: the link recovers, nothing is lost."""
     print("Packet radio: a lossy channel")
@@ -24470,6 +24623,7 @@ ORDER_NAMES = [
     "test_ham_guest", "test_ham_login", "test_ham_wrong", "test_ham_hangup_strikes",
     "test_ham_lossy", "test_ham_tnc2", "test_ham_lines_full", "test_ham_beacon", "test_ham_pass_row",
     "test_ham_pass_refused_save", "test_ham_beside_serial",
+    "test_ham_blank_answer", "test_ham_claim_cleared", "test_ham_takes_no_calls",
     "test_serial", "test_serial_line", "test_serial_line_dcd", "test_serial_line_local", "test_serial_line_xoff",
     "test_serial_line_staff_count",
     "test_motd", "test_idle_login", "test_busy",

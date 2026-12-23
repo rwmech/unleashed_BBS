@@ -64,6 +64,8 @@ constexpr uint8_t  kMaxLines = 4;        // ham lines 0 to 4, from the ten
 constexpr uint16_t kRxHold   = 256;      // a line's input waiting for its session
 constexpr uint8_t  kRows     = 16;       // short pages: the channel is shared
 constexpr uint32_t kGatherMs = 150;      // a short frame waits this long for more
+constexpr uint16_t kAirUs    = 6700;     // a byte at 1200 baud, the usual VHF rate: at 9600
+                                         // it only makes a lost frame's retry a little later
 
 // ---------------------------------------------------------------------------
 // Settings, read at start into the heap block. CONFIG shows the running
@@ -303,7 +305,9 @@ size_t opWrite(cline::Line& l, const uint8_t* d, size_t n) {
     const uint8_t i = slotOf(l);
     Slot& sl = g->slot[i];
     const ax25::State st = g->eng.state(i);
-    if (st != ax25::State::Connected && st != ax25::State::TimerRecovery) return n;   // going: lineClose follows
+    if (st == ax25::State::Disconnected || st == ax25::State::AwaitingRelease) return n;   // going: lineClose follows
+    // AwaitingConnection is a link being set up again after an error: what is
+    // written waits in the ring and goes once it is back, never dropped.
     const size_t room = g->eng.txRoom(i);
     uint8_t out[128];
     size_t used = 0, m = 0;
@@ -443,6 +447,7 @@ bool start(Bbs& bbs) {
     c.paclen   = cfg().paclen;
     c.gatherMs = kGatherMs;
     c.accept   = cfg().lines > 0;
+    c.airUs    = kAirUs;
     ax25::Engine::Hooks h;
     h.send  = hSend;
     h.event = hEvent;
@@ -691,6 +696,12 @@ const Command kCommands[] = {
 };
 
 }  // namespace
+
+#ifdef BBS_HOST
+// The host's TNC is a socket, and the board counts its own (Bbs::socketsKnown).
+namespace ham { uint8_t hostSockets(); }
+uint8_t ham::hostSockets() { return g_sock >= 0 ? 1 : 0; }
+#endif
 
 extern const Plugin kHamPlugin = {
     { kName, "Packet radio", "1.0", 12288, 0, static_cast<uint8_t>(PF_CORE | PF_FAST | PF_KEEP),
