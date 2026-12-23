@@ -306,8 +306,13 @@ def shown_version(core, board):
 
 
 def git(*args):
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True,
-                          text=True).stdout.strip()
+    """git's answer. A git that cannot answer stops the release: an empty
+    string read as "nothing uncommitted" and as "no files to check"."""
+    r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace")
+    if r.returncode:
+        die(f"git {' '.join(args)} failed: {r.stderr.strip()}")
+    return r.stdout.strip()
 
 
 def pio(*args, env=None):
@@ -342,6 +347,40 @@ def check_partitions(name="partitions.csv"):
     if not fs or fs[-1] != "storage":
         die(f"{name}: storage must be the last filesystem partition (uploadfs writes the last one)")
     return table
+
+
+def pio_envs():
+    """platformio.ini's environments, each {option: value} with "extends"
+    followed."""
+    import configparser
+    cp = configparser.ConfigParser(interpolation=None, strict=False, inline_comment_prefixes=(";",),
+                                   comment_prefixes=(";", "#"))
+    cp.read(ROOT / "platformio.ini", encoding="utf-8")
+
+    def opts(sec):
+        own = dict(cp[sec])
+        up = own.get("extends", "").strip()
+        return {**(opts(up) if up else {}), **own}
+    return {s[4:]: opts(s) for s in cp.sections() if s.startswith("env:")}
+
+
+def check_sets():
+    """Every board that has a release environment has a set in BUILDS, and
+    the workflow's notes name every set's prefix. A board missing from
+    either would ship without its images, or unannounced, and nothing else
+    would say so."""
+    envs = {e for e in pio_envs() if e.endswith("_release")}
+    have = [b["env"] for b in BUILDS]
+    for e in sorted(envs - set(have)):
+        die(f"platformio.ini has {e}, and no set in BUILDS builds it")
+    for e in have:
+        if e not in envs:
+            die(f"BUILDS names {e}, and platformio.ini has no such environment")
+    notes = [x for x in (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8").splitlines()
+             if x.strip().startswith("--notes ")]
+    for b in BUILDS[1:]:
+        if not any(re.search(r"(?<![\w-])" + re.escape(b["dir"]) + r"-(?![\w])", x) for x in notes):
+            die(f"the release workflow's notes do not name the {b['dir']}- images")
 
 
 def table_bin(data):
@@ -493,6 +532,25 @@ def check_formats():
             die("printf formats newlib nano cannot print:\n" + r.stdout.strip())
 
 
+def check_sdkconfig(b):
+    """Refuse a generated sdkconfig older than a layer it was made from,
+    before anything is built. PlatformIO writes it once and never again when
+    a layer changes, so a stale one builds the old settings with no word (a
+    board once ran at 160 MHz that way). A fresh checkout has none."""
+    cfg = ROOT / f"sdkconfig.{b['env']}"
+    if not cfg.exists():
+        return
+    opts = pio_envs()[b["env"]]
+    m = re.search(r'SDKCONFIG_DEFAULTS="([^"]+)"', opts.get("board_build.cmake_extra_args", ""))
+    target = b["family"].lower().replace("-", "")            # esp32, esp32s3
+    for layer in (m.group(1).split(";") if m else ["sdkconfig.defaults"]):
+        # ESP-IDF reads <layer>.<target> after each layer that has one.
+        for p in (ROOT / layer, ROOT / f"{layer}.{target}"):
+            if p.exists() and p.stat().st_mtime > cfg.stat().st_mtime:
+                die(f"{cfg.name} is older than {p.name}, and PlatformIO would build with it as it "
+                    "is; delete it and run this again")
+
+
 def check_nano(b):
     """The generated sdkconfig is the only place a Kconfig choice is proven
     to have taken: a value a layer cannot set is dropped without a word."""
@@ -586,6 +644,8 @@ def main():
         die("the working tree has uncommitted changes; commit, or --allow-dirty to test")
     for b in builds:
         b["parts"] = check_partitions(b["table"])
+        check_sdkconfig(b)
+    check_sets()
     check_notices()
     check_formats()
 
