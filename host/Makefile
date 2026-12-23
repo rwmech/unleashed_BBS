@@ -98,7 +98,15 @@ $(MBED_LIB): $(MBED_OBJS) | mbedtls-check
 	ar rcs $@ $(MBED_OBJS)
 
 HDRS      = $(wildcard ../src/core/*.h) $(wildcard ../src/plugins/*.h) ../src/config.h ../src/board.h \
-            ../src/platform/platform.h $(EXTGEN)/ext_plugins.h
+            $(wildcard ../src/platform/*.h) $(EXTGEN)/ext_plugins.h \
+            $(foreach n,$(EXT),$(wildcard ../ext/$(n)/bbs/*.h)) ext-gen/flags Makefile
+
+# What the binaries were compiled with, rewritten only when it changes: make
+# SAN=1 after a plain build used to find bbs_host up to date and hand back
+# the one with no sanitiser in it.
+ext-gen/flags: FORCE
+	@mkdir -p ext-gen
+	@echo '$(CXX) $(CXXFLAGS) $(LDFLAGS)' | cmp -s - $@ || echo '$(CXX) $(CXXFLAGS) $(LDFLAGS)' > $@
 
 # ---------------------------------------------------------------------------
 # Plugins in their own repositories (1.2.0, LINK.md), the host's side of what
@@ -167,11 +175,11 @@ bbs_host_ws43b: $(SRCS) $(HDRS) $(TJPGD) libwolfssh_host.a $(MBED_LIB)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DBBS_BOARD_WS_S3TOUCH43B $(WOLF_CPPFLAGS) $(LDFLAGS) -o $@ $(SRCS) \
 	    $(TJPGD) libwolfssh_host.a $(MBED_LIB) $(LDLIBS)
 
-wolfobj/wc_%.o: $(WOLF)/wolfssl/wolfcrypt/src/%.c $(WOLF)/user_settings.h
+wolfobj/wc_%.o: $(WOLF)/wolfssl/wolfcrypt/src/%.c $(WOLF)/user_settings.h ext-gen/flags
 	@mkdir -p wolfobj
 	$(CC) -c -O1 -g -w $(WOLF_SAN) $(WOLF_CPPFLAGS) -o $@ $<
 
-wolfobj/ws_%.o: $(WOLF)/wolfssh/src/%.c $(WOLF)/user_settings.h
+wolfobj/ws_%.o: $(WOLF)/wolfssh/src/%.c $(WOLF)/user_settings.h ext-gen/flags
 	@mkdir -p wolfobj
 	$(CC) -c -O1 -g -w $(WOLF_SAN) $(WOLF_CPPFLAGS) -o $@ $<
 
@@ -405,10 +413,18 @@ bbs_host_ext: $(SRCS) $(HDRS) $(TJPGD) $(MBED_LIB)
 # The project is GPL-3.0-or-later (1.1.0-dev.11). A tracked file whose SPDX
 # line still says GPL-2.0 was added on an old header; release.py refuses it
 # too, and this catches it before a release is ever attempted.
+OLD_SPDX = ^[^[:alnum:]]*SPDX-License-Identifier:.*GPL-2\.0
 licence:
-	@if git -C .. grep -nE '^[^[:alnum:]]*SPDX-License-Identifier:.*GPL-2\.0'; then \
-	    echo "licence: GPL-2.0 SPDX line(s) above; the project is GPL-3.0-or-later"; exit 1; \
-	else echo "licence: no GPL-2.0 SPDX lines"; fi
+	@# git grep says 0 for a match, 1 for none and more for "could not look",
+	@# which is what WSL's git says in a worktree made on Windows; that used to
+	@# read as "none". git.exe can look there.
+	@git -C .. grep -nE '$(OLD_SPDX)'; rc=$$?; \
+	if [ $$rc -gt 1 ] && command -v git.exe >/dev/null; then git.exe -C .. grep -nE '$(OLD_SPDX)'; rc=$$?; fi; \
+	case $$rc in \
+	    0) echo "licence: GPL-2.0 SPDX line(s) above; the project is GPL-3.0-or-later"; exit 1 ;; \
+	    1) echo "licence: no GPL-2.0 SPDX lines" ;; \
+	    *) echo "licence: git could not search this tree, so nothing was checked"; exit 1 ;; \
+	esac
 
 # Every board's printf is newlib nano (CONFIG_NEWLIB_NANO_FORMAT, 1.1.2): no
 # %ll, %z, %hh, %j, %t or positional arguments, and floats are refused too.
@@ -419,35 +435,33 @@ formats:
 	@python3 ../tools/check_formats.py --self-test
 	@python3 ../tools/check_formats.py ../src
 
-test: licence formats test_theme test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_camera test_photos_cfg test_sshlink test_skin test_panel_photo test_bans test_ax25
-	./test_theme
-	./test_link
-	./test_ax25
-	./test_skin
-	./test_panel_photo
-	./test_xmodem
-	./test_wrap
-	./test_forums_ptr
-	./test_compose
-	./test_codes
-	./test_improv
-	./test_recovery
-	./test_ring
-	./test_tzones
-	./test_cardnames
-	./test_panel
-	./test_panel_g4848
-	./test_calllog
-	./test_silent
-	./test_since
-	./test_bans
-	./test_camera
-	./test_photos_cfg
-	./test_sshlink
+# Every unit test, run in this order.
+TESTS = test_theme test_link test_ax25 test_skin test_panel_photo test_xmodem test_wrap \
+        test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones \
+        test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_bans \
+        test_camera test_photos_cfg test_sshlink
+
+# Any header can change what a test proves, and the rules above name only the
+# nearest, so a test was run as built before the header under it changed.
+$(TESTS): $(wildcard ../src/*.h ../src/core/*.h ../src/plugins/*.h ../src/platform/*.h) \
+          tjpgd/tjpgd.h tjpgd/tjpgdcnf.h ext-gen/flags Makefile
+
+# A test_*.cpp nobody added to TESTS would never be run, and nothing would say.
+tests-listed:
+	@for f in test_*.cpp; do case " $(TESTS) " in *" $${f%.cpp} "*) ;; \
+	    *) echo "host: $$f is not in the Makefile's TESTS, so make test would never run it"; exit 1 ;; esac; done
+
+# The last line says how it ended, because the exit status is lost the moment
+# somebody pipes this through tail.
+test: licence formats tests-listed $(TESTS)
+	@for t in $(TESTS); do echo "./$$t"; ./$$t || { echo "host: $$t FAILED (exit $$?)"; exit 1; }; done
+	@echo "host: all $(words $(TESTS)) test programs passed"
 
 clean:
 	rm -rf wolfobj libwolfssh_host.a ssh_call test_sshlink
 	rm -f tjpgd.o tjpgd_san.o test_skin test_panel_photo
-	rm -f bbs_host bbs_host_s3 bbs_host_ws43b bbs_host_fncam bbs_host_espcam bbs_host_ws2 bbs_host_wseth bbs_host_mf35 bbs_host_mf35v2 bbs_host_g4848 bbs_host_ext linkpeer test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_bans test_camera test_photos_cfg test_ax25
+	rm -f bbs_host bbs_host_s3 bbs_host_ws43b bbs_host_fncam bbs_host_espcam bbs_host_ws2 bbs_host_wseth bbs_host_mf35 bbs_host_mf35v2 bbs_host_g4848 bbs_host_ext linkpeer test_theme test_link test_xmodem test_wrap test_forums_ptr test_compose test_codes test_improv test_recovery test_ring test_tzones test_cardnames test_panel test_panel_g4848 test_calllog test_silent test_since test_bans test_camera test_photos_cfg test_ax25
 
-.PHONY: clean test licence formats FORCE mbedtls-check
+.DELETE_ON_ERROR:
+
+.PHONY: clean test tests-listed licence formats FORCE mbedtls-check
