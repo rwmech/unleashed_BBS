@@ -71,6 +71,7 @@
 #include "../core/disk.h"      // opens the host can cost (1.1.2)
 #include "../core/space.h"     // the card's free space, measured on the runner (1.1.2)
 #include "../core/runner.h"    // runner::busy: SD UNMOUNT waits for a job on the card
+#include "../core/claims.h"    // and for a transfer
 #include "../platform/platform.h"
 #ifdef BBS_HAS_CAMERA
 #include "camera.h"             // camera::busy: the card is in use by its worker
@@ -513,8 +514,9 @@ bool start(Bbs& bbs) {
     // A job on the background runner may be on the card (a photo, a file
     // listing, a survey): the card stays until it is done (1.1.2; it asked
     // the camera alone before).
-    if (had && moved && runner::busy()) {
-        plat::log("sd: a job is using the card; the new pins wait for the next save");
+    // So may a caller's transfer (1.3.0), whose file would go from under it.
+    if (had && moved && (runner::busy() || claims::held(claims::Res::Transfer))) {
+        plat::log("sd: the card is in use; the new pins wait for the next save");
         g_pins = before;
         return true;
     }
@@ -715,6 +717,14 @@ const Command kCommands[] = {
 #else
                   t.text(tl, "The board is using the card. Try again in a moment.");
 #endif
+                  b.prompt(s);
+                  return;
+              }
+              // And a caller's transfer has a file open on it (1.3.0): "safe
+              // to pull" was said with an upload still being written.
+              if (claims::held(claims::Res::Transfer)) {
+                  t.color(tl, Color::Grey);
+                  t.text(tl, "A caller is transferring a file. Try again when it ends.");
                   b.prompt(s);
                   return;
               }

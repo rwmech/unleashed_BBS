@@ -199,9 +199,7 @@ void Engine::cancel() {
 void Engine::abortWith(Err e) {
     pktLive_ = false;
     queueCtl(CAN, kCanSeq);
-    st_  = Stat::Failed;
-    err_ = e;
-    ph_  = Ph::Idle;
+    fail(e);                 // Done, not Failed, if only the batch's close is left
 }
 
 const char* Engine::errorText() const {

@@ -330,7 +330,15 @@ private:
     void recvHeader(uint32_t now);    // receiver: block 0 arrived and checked out
     void endOfFile(uint32_t now);     // receiver: the EOT handshake is finished
     void abortWith(Err e);            // CAN sequence out, then Failed
-    void fail(Err e) { st_ = Stat::Failed; err_ = e; ph_ = Ph::Idle; }
+    // Once YMODEM is only closing the batch (yEnd_) the file itself is across
+    // and acknowledged, whichever way it was going, so a far end that cancels
+    // or goes quiet there ends a transfer that worked (1.3.0). An upload was
+    // reported failed, over a file already stored whole.
+    void fail(Err e) {
+        st_  = yEnd_ ? Stat::Done : Stat::Failed;
+        err_ = yEnd_ ? Err::None : e;
+        ph_  = Ph::Idle;
+    }
     bool bumpError();                 // count one error, false when out of retries
     uint16_t pktLen() const { return static_cast<uint16_t>(3 + blkLen_ + chkLen_); }
 
