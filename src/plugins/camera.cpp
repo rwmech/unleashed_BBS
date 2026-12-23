@@ -221,17 +221,24 @@ bool num(const char* v, long lo, long hi, long& out) {
     return true;
 }
 
+bool no(const char* v) {
+    return !strcasecmp(v, "no") || !strcasecmp(v, "off") || !strcasecmp(v, "false") || !strcmp(v, "0");
+}
+
 // apply: one key into a settings copy. False for a value this camera will
-// not take, which the caller logs or says.
-bool apply(Settings& g, const char* key, const char* v) {
+// not take, which the caller logs or says. strict (CAMERA SET, 1.3.0): a
+// yes or no setting takes a yes or a no; a file's other words are no, as
+// they always were.
+bool apply(Settings& g, const char* key, const char* v, bool strict = false) {
     long n = 0;
     int w;
+    auto flag = [&](bool& to) { to = yes(v); return to || !strict || no(v); };
     if (!strcmp(key, "snap"))           { PlugLevel l; if (!plugins::levelFromText(v, l)) return false; g.snap = l; }
     else if (!strcmp(key, "photos"))    { PlugLevel l; if (!plugins::levelFromText(v, l)) return false; g.photos = l; }
     else if (!strcmp(key, "size"))      { if ((w = wordIndex(campic::kAllSizes, v)) < 0) return false; g.size = static_cast<uint8_t>(w); }
     else if (!strcmp(key, "quality"))   { if (!num(v, 4, 40, n)) return false; g.quality = static_cast<uint8_t>(n); }
     else if (!strcmp(key, "names"))     { if ((w = wordIndex(camrules::kSchemes, v)) < 0) return false; g.names = static_cast<uint8_t>(w); }
-    else if (!strcmp(key, "watermark")) { g.mark = yes(v); }
+    else if (!strcmp(key, "watermark")) return flag(g.mark);
     else if (!strcmp(key, "keep"))      { if (!num(v, 0, 3650, n)) return false; g.keepDays = static_cast<uint16_t>(n); }
     else if (!strcmp(key, "max"))       { if (!num(v, 0, 60000, n)) return false; g.maxSnaps = static_cast<uint32_t>(n); }
     else if (!strcmp(key, "floor")) {
@@ -247,15 +254,15 @@ bool apply(Settings& g, const char* key, const char* v) {
     else if (!strcmp(key, "tl_sec"))    { if (!num(v, 0, 59, n)) return false; g.tlSec = static_cast<uint8_t>(n); }
     else if (!strcmp(key, "tl_keep"))   { if (!num(v, 0, 3650, n)) return false; g.tlKeep = static_cast<uint16_t>(n); }
     else if (!strcmp(key, "tl_max"))    { if (!num(v, 0, 60000, n)) return false; g.tlMax = static_cast<uint32_t>(n); }
-    else if (!strcmp(key, "pic_flip"))  { g.flip = yes(v); }
-    else if (!strcmp(key, "pic_mirror")){ g.mirror = yes(v); }
+    else if (!strcmp(key, "pic_flip"))  return flag(g.flip);
+    else if (!strcmp(key, "pic_mirror"))return flag(g.mirror);
     else if (!strcmp(key, "pic_bright")){ if (!num(v, -2, 2, n)) return false; g.bright = static_cast<int8_t>(n); }
     else if (!strcmp(key, "pic_contrast")) { if (!num(v, -2, 2, n)) return false; g.contrast = static_cast<int8_t>(n); }
     else if (!strcmp(key, "pic_sat"))   { if (!num(v, -2, 2, n)) return false; g.sat = static_cast<int8_t>(n); }
     else if (!strcmp(key, "pic_exposure")) { if (!num(v, -2, 2, n)) return false; g.exposure = static_cast<int8_t>(n); }
     else if (!strcmp(key, "pic_wb"))    { if ((w = wordIndex(kWbs, v)) < 0) return false; g.wb = static_cast<uint8_t>(w); }
     else if (!strcmp(key, "pic_effect")){ if ((w = wordIndex(kEffects, v)) < 0) return false; g.effect = static_cast<uint8_t>(w); }
-    else if (!strcmp(key, "pic_levels")){ g.levels = yes(v); }
+    else if (!strcmp(key, "pic_levels"))return flag(g.levels);
     else if (!strcmp(key, "pic_gamma")) { if ((w = wordIndex(campic::kGammas, v)) < 0) return false; g.gamma = static_cast<uint8_t>(w); }
     else return false;
     return true;
@@ -870,8 +877,11 @@ bool startJob(uint8_t kind, uint32_t now) {
     j.flashLead = g_set.lead;
     snapshotCfg(j);
     // The camera's supply still has its off time to run (a board whose PWDN
-    // line is a power switch): held in its own phase, posted by tick.
-    if (plat::camPowerWaitMs()) {
+    // line is a power switch): held in its own phase, posted by tick. Not a
+    // survey that only tidies the card (1.3.0): it never starts the sensor,
+    // and held it kept the camera "in use by the board" for the whole off
+    // time after a CONFIG save.
+    if ((kind != K_SURVEY || j.probe) && plat::camPowerWaitMs()) {
         j.ph.store(PH_HOLDING);
         return true;
     }
@@ -1269,9 +1279,13 @@ void cmdSnapshot(Bbs& b, Session& s, const char*, uint32_t now) {
         // One snapshot at a time (Rob, 2026-09-26), and who has it, in the
         // room's voice: "--> Camera in use by node 3, try again in a minute".
         // The board's own shots (the timelapse, the daily count) have no
-        // node. Wrapped at a word on a narrow terminal.
+        // node. Nor is a hidden or lurking sysop's named to a caller
+        // (1.3.0): it told them somebody was on a line WHO shows as free;
+        // nor a caller's who has hung up, whose line may be somebody else's.
+        // Wrapped at a word on a narrow terminal.
         char why[64], row[64];
-        if (g_job.node != 0xFF && g_job.kind == K_CALLER)
+        const Session* by = waiter();
+        if (by && g_job.kind == K_CALLER && (s.perms || (by->visible && !by->lurk)))
             snprintf(why, sizeof(why), "Camera in use by node %u, try again in a minute",
                      static_cast<unsigned>(g_job.node));
         else
@@ -1389,7 +1403,14 @@ void cmdCamera(Bbs& b, Session& s, const char* arg, uint32_t) {
         // Retention moved to the photo system (1.2.0): written here it would
         // be a line CONFIG photos overrides and then deletes.
         if (syscfg::photoOldKey(key)) { refuse(b, s, "That is CONFIG photos now, for every camera."); return; }
-        if (!key[0] || !apply(trial, key, p)) { refuse(b, s, "CAMERA SET <key> <value>: not a value the camera takes."); return; }
+        // A pin goes through CONFIG's check of what else holds it (1.3.0):
+        // set from here it could take the card's or the lights', live. The
+        // mode too, since only a pixel may share the lights' pin.
+        if (!strcmp(key, "flash_pin") || (!strcmp(key, "flash_mode") && !strcasecmp(p, "pin"))) {
+            refuse(b, s, "Set the flash pin in CONFIG camera.");
+            return;
+        }
+        if (!key[0] || !apply(trial, key, p, true)) { refuse(b, s, "CAMERA SET <key> <value>: not a value the camera takes."); return; }
         syscfg::KeyVal kv{ key, p };
         char err[64] = "";
         if (!syscfg::write(&kv, 1, "plugin:camera", err, sizeof(err))) { refuse(b, s, err[0] ? err : "Not written."); return; }
@@ -1687,7 +1708,8 @@ void stop() {
     // start (a CONFIG save restarts the plugin at once). A job still on the
     // runner that asks for a retry after this stays REPOWER until the next
     // start, which posts it: harmless, since the core has handed the caller
-    // back and waiter() asks whether the plugin still owns them.
+    // back and waiter() asks whether the plugin still owns them, and busy()
+    // does not count it while the camera is off.
     const uint8_t p = g_job.ph.load();
     if (p == PH_HOLDING || (p == PH_REPOWER && runner::idle(g_run)))
         fail(g_job, "the camera was switched off");
@@ -1740,6 +1762,10 @@ bool camera::running() { return g_running && plat::sdBase()[0]; }
 bool camera::found() { return g_sensor.load() == SENSOR_FOUND; }
 bool camera::busy() {
     const uint8_t p = g_job.ph.load();
+    // A retry asked for after the camera was switched off: nothing posts it
+    // until the camera is on again, so it is no work on the card, and
+    // counting it refused SD UNMOUNT until then (1.3.0).
+    if (p == PH_REPOWER && !g_running) return false;
     return p != PH_IDLE && p != PH_DONE && p != PH_FAILED;
 }
 
