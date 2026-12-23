@@ -167,10 +167,14 @@ public:
     // locked: true while the handle is locked out
     bool locked(const char* handle, uint32_t now);
 
-    // fail: count a wrong password. True if this failure locked the handle.
+    // fail: count a wrong password. True if this failure locked the handle,
+    // or if the table had no slot for it, in which case the call is ended
+    // and the failure is counted in the handle's spill bucket (1.3.0).
     bool fail(const char* handle, uint32_t now);
 
-    // clear: a correct password forgets earlier failures
+    // clear: a correct password forgets earlier failures. Never a spill
+    // bucket's: handles share those, so an account of one's own would
+    // otherwise wipe the count against somebody else's.
     void clear(const char* handle);
 
     // tick (1.3.0): retire every lock and window that has run out, for the
@@ -188,6 +192,20 @@ private:
         uint32_t lockedAt  = 0;
     };
     Entry slots_[BBS_LOCK_SLOTS];
+
+    // The spill buckets (1.3.0). A full table used to count nothing: one
+    // wrong password against each of eight handles (WHO lists them, and
+    // sign-up makes more) and every other account could be guessed at one
+    // password a call, for ever. Every handle has a bucket by its name, so
+    // there is nothing here to fill. The price is that handles sharing a
+    // bucket share its lock, which only a full table can ever start.
+    // spillN_ at BBS_LOCK_FAILS is a lock running from spillAt_, below it a
+    // window that began then.
+    static constexpr uint8_t kSpill = 8;
+    static uint8_t bucketOf(const char* handle);
+    void spillTidy(uint8_t b, uint32_t now);
+    uint32_t spillAt_[kSpill] = {};
+    uint8_t  spillN_[kSpill]  = {};
 };
 
 // ip helpers shared by the shell (dotted quad <-> raw s_addr bytes)

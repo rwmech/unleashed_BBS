@@ -318,10 +318,26 @@ bool LoginGuard::locked(const char* handle, uint32_t now) {
         if (lockLive(e, now)) return true;
         e = Entry();                              // lock expired
     }
-    return false;
+    const uint8_t b = bucketOf(handle);
+    spillTidy(b, now);
+    return spillN_[b] >= BBS_LOCK_FAILS;
+}
+
+// bucketOf: the handle's spill bucket, the same for any spelling of it.
+uint8_t LoginGuard::bucketOf(const char* handle) {
+    uint32_t h = 2166136261u;                     // FNV-1a over the upper case
+    for (; *handle; ++handle) h = (h ^ static_cast<uint8_t>(toupper(static_cast<unsigned char>(*handle)))) * 16777619u;
+    return static_cast<uint8_t>((h ^ (h >> 16)) % kSpill);
+}
+
+// spillTidy: a bucket whose window or lock has run out counts nothing.
+void LoginGuard::spillTidy(uint8_t b, uint32_t now) {
+    const uint32_t age = plat::since(now, spillAt_[b]);
+    if (spillN_[b] >= BBS_LOCK_FAILS ? age >= BBS_LOCK_MS : age > BBS_LOCK_WINDOW_MS) spillN_[b] = 0;
 }
 
 void LoginGuard::tick(uint32_t now) {
+    for (uint8_t b = 0; b < kSpill; ++b) spillTidy(b, now);
     for (auto& e : slots_) {
         if (!e.handle[0]) continue;
         if (e.lockedAt ? !lockLive(e, now) : plat::since(now, e.firstFail) > BBS_LOCK_WINDOW_MS) e = Entry();
@@ -346,7 +362,20 @@ bool LoginGuard::fail(const char* handle, uint32_t now) {
         slot = empty ? empty : stale;
         // every slot holds a live counter or lock: never evict one, since
         // that is how an attacker would clear a victim's failures
-        if (!slot) return true;                      // treat as locked: hang this call up
+        if (!slot) {
+            // Counted in the handle's bucket (1.3.0, guard.h), and the call
+            // ended either way, as before.
+            const uint8_t b = bucketOf(handle);
+            spillTidy(b, now);
+            if (spillN_[b] >= BBS_LOCK_FAILS) return true;
+            if (!spillN_[b]) spillAt_[b] = now;
+            if (++spillN_[b] >= BBS_LOCK_FAILS) {
+                spillAt_[b] = now;
+                plat::log("guard: the lockout table is full; handles sharing %s's count locked %u min", handle,
+                          static_cast<unsigned>(BBS_LOCK_MS / 60000u));
+            }
+            return true;
+        }
         *slot = Entry();
         strncpy(slot->handle, handle, BBS_USER_MAX);
     }
