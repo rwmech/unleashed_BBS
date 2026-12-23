@@ -339,8 +339,14 @@ uint16_t statsMigrate();
 // 0, and minutes count toward dayKey's day when countMinutes says so. One
 // open: the record is read and written back in place. A full queue writes
 // at once rather than lose a call. statsTick says whether it wrote.
-void statsAdd(uint32_t id, uint32_t lastCall, uint32_t dayKey, uint16_t minutes, bool countMinutes);
+// call false adds the minutes and leaves the call count alone: a part of a
+// call that staff spent hidden (1.3.0). statsPending is the minutes still in
+// the queue for that account and day, for a caller whose clock is worked out
+// again before they are written (DROP).
+void statsAdd(uint32_t id, uint32_t lastCall, uint32_t dayKey, uint16_t minutes, bool countMinutes,
+              bool call = true);
 bool statsTick();
+uint32_t statsPending(uint32_t id, uint32_t dayKey);
 
 // restored / idGen (1.1.2): a restore has put another users.txt or
 // callstats.dat live. Ids are never reused within one users.txt's history,

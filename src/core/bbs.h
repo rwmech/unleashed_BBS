@@ -284,8 +284,16 @@ struct Session {
     uint16_t     hwCaps      = 0;
     uint32_t     watchNext   = 0;      // next redraw; 0 = drawing now
 
-    // busy line countdown: when the next second is due (countdown is above)
-    uint32_t     nextTick    = 0;
+    // nextTick: the busy or closed sign's countdown, when the next second is
+    // due (countdown is above). Only before a login. partAt, after it: when
+    // the current part of the call began (1.3.0), on the board's own clock.
+    // A part ends when staff hide or show (Bbs::logCall), and loginEpoch
+    // cannot say when on a board with no time. One word, so it costs no
+    // Session anything.
+    union {
+        uint32_t nextTick    = 0;
+        uint32_t partAt;
+    };
 
     // accounts, forms, user manager
     uint8_t      passTries   = 0;
@@ -869,11 +877,16 @@ private:
     bool offerSysop(Session& s);
     void askSysop(Session& s);
     void onSysopPassword(Session& s, uint32_t now);
-    void saveCallStats(Session& s, uint32_t now, uint32_t secs);
+    // saveCallStats: the minutes of the part of the call ending now, onto
+    // the day's; call also counts it as a call (not for a hidden part).
+    void saveCallStats(Session& s, uint32_t now, bool call);
     // logCall (1.3.0): a call into the log and the account's figures, at a
     // hang-up and, exactly the same, when staff go hidden (seenChanged).
     // hidden: the part spent hidden, which only staff are shown.
     void logCall(Session& s, uint32_t now, bool hidden);
+    // showPart: a hidden part ends (SHOW, DROP): logged when it was a minute
+    // or more, its minutes banked either way.
+    void showPart(Session& s, uint32_t now);
     uint16_t dayMinutesUsed(const char* handle, uint32_t now);
 
     // -- accounts and forms (bbs_users.cpp) -----------------------------------

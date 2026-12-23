@@ -126,13 +126,10 @@ void Bbs::seenChanged(Session& s, bool was) {
     if (s.loggedIn && (s.role == Role::Caller || s.role == Role::Sysop)) {
         char msg[BBS_USER_MAX + 32];
         // The call log follows what everybody is told (logCall): the call
-        // ends here as a hang-up's does, and SHOW starts another. A hidden
-        // part under a minute is not worth one of the log's fifty places.
+        // ends here as a hang-up's does, and SHOW starts another.
         const uint32_t ms = plat::millis();
-        const uint32_t e  = clk::epoch();
-        if (!now) logCall(s, ms, false);
-        else if (s.loginEpoch && e >= s.loginEpoch + 60u) logCall(s, ms, true);
-        s.loginEpoch = e;
+        if (now) showPart(s, ms);
+        else     logCall(s, ms, false);
         if (now) {
             arrivalText(s, msg, sizeof(msg));
             noticeAll(s, msg, BusKind::Arrival);
@@ -451,6 +448,7 @@ void Bbs::elevate(Session& s, uint32_t now, bool setup, bool atLogin) {
     if (!d.loggedIn) {                        // busy-line guest was never logged in
         d.loggedIn   = true;
         d.loginAt    = now;
+        d.partAt     = now;
         d.loginEpoch = clk::epoch();
     }
 
@@ -886,18 +884,22 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
     if (s.role != Role::Sysop) {
         plat::log("bbs: node %u drops %s (%s)", s.id, syscfg::levelName(s.level), s.user);
         const bool was = s.visible && !s.lurk;
-        s.level      = Access::None;
-        s.perms      = 0;
         s.visible    = true;
         s.lurk       = false;
+        // Hidden, and so "left": back now. Before anything is reset: it logs
+        // the hidden part and banks its minutes, under the level they were
+        // spent at and from the clock they were spent on.
+        seenChanged(s, was);
+        s.level      = Access::None;
+        s.perms      = 0;
         s.dnd        = false;
         s.loginAt    = now;
+        s.partAt     = now;
         s.loginEpoch = clk::epoch();
         s.dayUsedMin = dayMinutesUsed(s.user, now);
         s.timeAdjMin = 0;
         s.timeWarned = 0;
         s.lastInput  = now;
-        seenChanged(s, was);                     // hidden, and so "left": back now
         say(s.term, s.tl, Color::LightGreen, "Staff access dropped.");
         prompt(s);
         return;
@@ -913,6 +915,7 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
     }
     uint8_t id = free->id;
     const bool was = s.visible && !s.lurk;
+    if (!was) showPart(s, now);                  // it was spent on the sysop node: log it from there
     moveSession(s, *free, id, Role::Caller);
 
     Session& d = *free;
@@ -922,6 +925,7 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
     d.lurk       = false;
     d.dnd        = false;
     d.loginAt    = now;
+    d.partAt     = now;
     d.loginEpoch = clk::epoch();
     d.dayUsedMin = dayMinutesUsed(d.user, now);
     d.timeAdjMin = 0;
