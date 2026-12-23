@@ -2772,7 +2772,7 @@ void Bbs::configSatOpen(Session& s, uint8_t field, uint32_t now) {
     snprintf(g_cfgBuf[3], sizeof(g_cfgBuf[0]), "%s", (li.recv & linkfam::RECV_MOTION) ? "yes" : "no");
     for (uint8_t i = 0; i < 4; ++i) g_cfgWas[i] = bbsu::hash(g_cfgBuf[i]);
     uint8_t n = 0;
-    addField(s, n, Form::pick(s.term, "Name", "Satellite name"), g_cfgBuf[0], 16, FF_NONE, nullptr);
+    addField(s, n, Form::pick(s.term, "Name", "Satellite name"), g_cfgBuf[0], 16, FF_REQUIRED, nullptr);
     s.fields[n - 1].note = Form::pick(s.term, "One word. SNAPSHOT garden takes one.",
                                       "One word: what SNAPSHOT, SATS and CAMERA call it.");
     addField(s, n, Form::pick(s.term, "Camera no", "Camera number"), g_cfgBuf[1], 4, FF_CYCLE, kCamNos);
@@ -3413,6 +3413,29 @@ void Bbs::configClosedRow(Session& s, uint32_t now) {
 // the file again would be simpler and would throw away anything typed on
 // the parent row above before the button was pressed.
 // ---------------------------------------------------------------------------
+
+// cfgNeedsValue: may this row not be left empty? What plain ASCII's "-
+// clears" is offered by (FF_REQUIRED). A core row asks the parser, which is
+// what a save asks: a hostname or a port of nothing is refused, a board name
+// or photos_floor of nothing is not. A plugin's number and pin always need
+// one, PS_OPTNUM never, and a text row asks the plugin's own check.
+static bool cfgNeedsValue(const CfgField& f) {
+    if (!strcmp(f.key, "sysop_password")) return true;       // configSave's own rule
+    if (f.kind == CK_PASS || f.kind == CK_OPTNUM) return false;
+    if (f.kind != CK_TEXT && f.kind != CK_NUM && f.kind != CK_PIN) return false;
+    char why[80];
+    if (g_cfgSection[0]) {
+        if (f.kind != CK_TEXT) return true;
+        const PluginSetting* ps = cfgSetting(f.key);
+        return ps && ps->check && !ps->check("", why, sizeof(why), false);
+    }
+    // Silent hours are one setting in two keys: both are emptied or neither.
+    if (!strncmp(f.key, "silent_", 7)) return false;
+    const syscfg::KeyVal kv = { f.key, "" };
+    const char* bad = syscfg::trial(&kv, 1, why, sizeof(why));
+    return bad && !strcmp(bad, f.key);
+}
+
 void Bbs::configOpenPage(Session& s, uint8_t focus, uint32_t now) {
     if (!g_cfgPage) return;
     uint8_t n = 0;
@@ -3441,6 +3464,8 @@ void Bbs::configOpenPage(Session& s, uint8_t focus, uint32_t now) {
         // Shown so a sysop can see what this plugin is working with, and
         // read-only because something else owns it.
         if (f.kind == CK_INFO)  flags |= FF_READONLY;
+        // Only plain ASCII reads it, so only plain ASCII pays for asking.
+        if (!s.term.isAnsi() && !s.term.isPet() && cfgNeedsValue(f)) flags |= FF_REQUIRED;
         if (f.kind == CK_SUB) {
             flags |= FF_ACTION;
             const CfgComposite* comp = compositeFor(g_cfgSection, f.key);

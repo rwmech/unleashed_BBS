@@ -91,6 +91,16 @@ bool startsWith(const char* p, size_t len, const char* head, uint8_t n, int k) {
     return low(p[n]) == low(k);
 }
 
+// picks: does any choice start with this key?
+bool picks(const char* list, int k) {
+    for (const char* p = list; p; ) {
+        const char* bar = strchr(p, '|');
+        if (startsWith(p, bar ? static_cast<size_t>(bar - p) : strlen(p), "", 0, k)) return true;
+        p = bar ? bar + 1 : nullptr;
+    }
+    return false;
+}
+
 bool allDigits(const char* s, uint8_t n) {
     if (!n) return false;
     for (uint8_t i = 0; i < n; ++i) if (s[i] < '0' || s[i] > '9') return false;
@@ -754,9 +764,10 @@ void Form::linePrompt(Term& t, Timeline& tl) {
         // replaced it, so a description, a phone number or a sysop's handle
         // once set could never be emptied from plain ASCII. A lone "-" is
         // no value of any of them either. Not on a row that has to be filled
-        // in, where the save would only refuse it.
+        // in (FF_REQUIRED: a number, a pin, a hostname), where the save
+        // would only refuse it.
         const bool clears = !(f.flags & (FF_MASK | FF_YESNO | FF_CYCLE | FF_REQUIRED));
-        if (f.flags & FF_MASK) t.text(tl, "set, - clears");
+        if (f.flags & FF_MASK) t.text(tl, (f.flags & FF_REQUIRED) ? "set" : "set, - clears");
         else {
             const uint8_t cut = shownCut(t, strlen(f.label), clears);   // at most 20 at 40, 60 at 80
             if (cells(f.buf) > cut) { t.textCols(tl, f.buf, static_cast<uint8_t>(cut - 3)); t.text(tl, "..."); }
@@ -854,9 +865,35 @@ Form::Res Form::keyLine(int k, Term& t, Timeline& tl) {
         // copied over the value, and only some rows' owners looked: a level
         // or a yes/no of "maybe" was written and said to be live (1.3.0).
         if (typed && (f.flags & FF_CYCLE) && f.choices) {
+            // Unless it was rubbed back into one of them.
+            in_[inLen_] = '\0';
+            for (const char* p = f.choices; p; ) {
+                const char* bar = strchr(p, '|');
+                size_t len = bar ? static_cast<size_t>(bar - p) : strlen(p);
+                if (len == inLen_ && len <= f.cap && startsWith(p, len, in_, inLen_ - 1, in_[inLen_ - 1])) {
+                    memcpy(f.buf, p, len);
+                    f.buf[len] = '\0';
+                    wipe();
+                    changed(focus_, t, tl);
+                    ++focus_;
+                    linePrompt(t, tl);
+                    return Res::Editing;
+                }
+                p = bar ? bar + 1 : nullptr;
+            }
             t.nl(tl);
             t.color(tl, Color::LightRed);
             t.text(tl, "Not one of the choices");
+            wipe();
+            linePrompt(t, tl);
+            return Res::Editing;
+        }
+        // "-" on a row that must have a value: the value stays, and it is
+        // asked again. It used to empty the box and leave the save to refuse.
+        if (typed && inLen_ == 1 && in_[0] == '-' && (f.flags & FF_REQUIRED)) {
+            t.nl(tl);
+            t.color(tl, Color::LightRed);
+            t.text(tl, "This one needs a value");
             wipe();
             linePrompt(t, tl);
             return Res::Editing;
@@ -902,13 +939,37 @@ Form::Res Form::keyLine(int k, Term& t, Timeline& tl) {
             const uint8_t  have  = static_cast<uint8_t>(in_[0] - 1);
             const size_t   shown = strlen(f.buf);
             const uint32_t was   = bbsu::hash(f.buf);
-            if (have < 30 && wordOn(f, have, k)) {
+            if (have >= 30) return Res::Editing;         // longer than any choice
+            if (wordOn(f, have, k)) {
                 in_[0] = static_cast<char>(have + 2);
                 if (bbsu::hash(f.buf) != was) {
                     t.eraseBack(tl, static_cast<uint8_t>(shown < 255 ? shown : 255));
                     t.text(tl, f.buf);
                     changed(focus_, t, tl);
                 }
+                return Res::Editing;
+            }
+            // A word that started right and matches nothing now is a wrong
+            // word, not a new pick: "sysadmin" at a level went from sysop to
+            // all on its a, and Enter kept it, open to everybody. So does a
+            // second letter that picks nothing. What was typed goes back in
+            // the input as it is, the value from before the pick goes back
+            // in the row, and Enter refuses it. One letter and then another
+            // that does pick is still a pick again.
+            if (k == ' ' && have > 1 && have == shown) return Res::Editing;    // a space after the word
+            const bool print = k >= 0x20 && k <= 0x7E;
+            if (print && (have > 1 || (have == 1 && k != ' ' && !digit && !picks(f.choices, k)))) {
+                char old[BBS_PROFILE_MAX + 1];
+                snprintf(old, sizeof(old), "%s", in_ + 1);
+                t.eraseBack(tl, static_cast<uint8_t>(shown < 255 ? shown : 255));
+                memcpy(in_, f.buf, have);
+                in_[have]     = static_cast<char>(k);
+                in_[have + 1] = '\0';
+                inLen_        = static_cast<uint8_t>(have + 1);
+                t.text(tl, in_);
+                strncpy(f.buf, old, f.cap);
+                f.buf[f.cap] = '\0';
+                changed(focus_, t, tl);
                 return Res::Editing;
             }
         }

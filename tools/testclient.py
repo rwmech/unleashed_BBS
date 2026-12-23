@@ -4264,7 +4264,7 @@ def test_config_cycle_numbers():
     txt = "\n".join(rows)
     ok &= check("the zones are listed by number", "8 US Central (Chicago)" in txt and "35 Custom" in txt)
     ok &= check("and the string follows the zone picked by number",
-                "POSIX TZ string [CST6CDT,M3.2.0,M11.1.0, - clears]" in txt)
+                "POSIX TZ string [CST6CDT,M3.2.0,M11.1.0]" in txt)
     ok &= check("which saves", got == 0 and (cfg_line("tz") or "").endswith("= CST6CDT,M3.2.0,M11.1.0"))
     c.buf.clear()
     c.send(b"config board\r")
@@ -28518,6 +28518,78 @@ def test_forms_line_clear():
                 any("Not one of the choices" in r for r in rows))
     ok &= check("and nothing is written for it",
                 (cfg_sec_line("plugin:sd", "read") or "").strip().endswith("= sysop"))
+
+    # A word that starts right and then goes wrong (the review, 1.3.0). It
+    # fell through to a pick of its next letter, so "sysadmin" at a level
+    # was sysop, then all, and Enter kept all. Proved on the code before.
+    def typo(word):
+        a.buf.clear()
+        a.send(b"config sd\r")
+        wait_label(a, b"Enabled", 5)
+        got, rows = ascii_form_seen(a, [b"", word] + [b""] * (SD_ROWS_AFTER_READ + 1))
+        a.pump(0.4)
+        now = (cfg_sec_line("plugin:sd", "read") or "").split("=", 1)[-1].strip()
+        return any("Not one of the choices" in r for r in rows) and now == "sysop"
+
+    for word in (b"sysadmin", b"stuff", b"admin", b"staffs", b"co7"):
+        ok &= check("%s is refused, and the level left alone" % word.decode(), typo(word))
+    # One letter still picks, again steps, and another picks again.
+    ok &= check("s, then u, is users", level(b"su")[1] == "users")
+    ok &= check("c twice is co1", level(b"cc")[1] == "co1")
+    ok &= check("a wrong word rubbed back to a right one is taken",
+                level(b"stx\x08aff")[1] == "staff")
+
+    # A row that must have a value does not offer to clear, and "-" on it
+    # leaves it (the review): Port read "[6400, - clears]" and the save then
+    # refused what the prompt had offered.
+    def prompt_of(page, first, label):
+        a.buf.clear()
+        a.send(b"config " + page + b"\r")
+        wait_label(a, first, 5)
+        a.pump(0.3)
+        to(a, label, 20)
+        a.pump(0.3)
+        return next((ln for ln in reversed(render_lines(a.buf, 120)) if ln.startswith(label.decode())), "")
+
+    def leave():
+        to(a, b"Save (Y/n)?", 24)
+        a.send(b"n")
+        a.pump(0.5)
+
+    row = prompt_of(b"limits", b"Per call", b"Account limit")
+    ok &= check("a number that must be there offers no clearing", bool(row) and "clears" not in row)
+    a.buf.clear()
+    a.send(b"-\r")
+    a.pump(0.3)
+    ok &= check("and - on it says so and asks again",
+                b"needs a value" in a.buf and b"Account limit [" in a.buf)
+    leave()
+    row = prompt_of(b"board", b"Board", b"Hostname")
+    ok &= check("nor does the hostname", bool(row) and "clears" not in row)
+    leave()
+    row = prompt_of(b"staff", b"Sysop", b"Sysop password")
+    ok &= check("nor the sysop password", "[set]" in row)
+    leave()
+    row = prompt_of(b"board", b"Board", b"Onboard LED GPIO")
+    was_led = cfg_line("activity_led_gpio")
+    ok &= check("nor a pin", bool(row) and "clears" not in row)
+    a.send(b"-1\r")
+    a.pump(0.3)
+    to(a, b"Save (Y/n)?", 24)
+    a.buf.clear()
+    a.send(b"y")
+    a.wait_for(b"Saved", 6)
+    a.pump(0.3)
+    ok &= check("-1 is still typed on a pin", (cfg_line("activity_led_gpio") or "").strip().endswith("= -1"))
+    prompt_of(b"board", b"Board", b"Onboard LED GPIO")
+    a.send((was_led.split("=", 1)[1].split(";")[0].strip() if was_led else "2").encode() + b"\r")
+    to(a, b"Save (Y/n)?", 24)
+    a.send(b"y")
+    a.wait_for(b"Saved", 6)
+    a.pump(0.3)
+    row = prompt_of(b"board", b"Board", b"Board name")
+    ok &= check("a text row that may be empty still does", "- clears" in row or row.endswith("Board name:"))
+    leave()
     level(was.encode())
     a.close()
     return ok
