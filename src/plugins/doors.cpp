@@ -630,6 +630,9 @@ void tick(uint32_t now) {
             continue;
         }
         const uint8_t mins = secs <= 60 ? 1 : (secs <= 300 ? 5 : 0);
+        // Minutes added past the warning (TIME n +m): the door is warned
+        // again when they run down, as the board's own warnings are (1.3.0).
+        if (!mins) sl.warned = 0;
         if (mins && sl.warned != mins) {
             if (e->send(sl.peer, sl.sess, ulink::FAM_DOOR, DOOR_WARN, &mins, 1) == 1) sl.warned = mins;
         }

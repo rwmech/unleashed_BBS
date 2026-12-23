@@ -2126,6 +2126,57 @@ def test_doors():
     return ok
 
 
+def test_doors_warn_again():
+    """Minutes given to a caller in a door re-arm the door's time warnings
+    (1.3.0), as TIME n +m does the board's own. The box was warned at five
+    minutes once a visit, and never again after more were added."""
+    print("Doors: warned again after more time")
+    if not link_ready() or not PASSWORD:
+        return True
+    peer = LinkPeer(pair=False, chan=4)
+    ok = True
+    c = s = None
+    try:
+        if not check("the paired door box finds the board", peer.wait("link up", 25) is not None):
+            return False
+        time.sleep(1.5)
+        s = sysop_on("DoorClock")
+        c = ansi_login("DoorTimed")
+        n = c.node()
+        drain(c)
+        c.send(b"doors 2\r")
+        ok &= check("a caller in a door", c.wait_for(b"CLOCK DOOR", 8))
+
+        def left(adj, want):
+            drain(s)
+            s.buf.clear()
+            s.send(f"time {n} {adj}\r".encode())
+            return s.wait_for(want, 5)
+
+        def warned():
+            end = time.time() + 6
+            while time.time() < end and "warn 5" not in peer.lines:
+                time.sleep(0.05)
+            return "warn 5" in peer.lines
+
+        peer.lines.clear()
+        ok &= check("four minutes left", left("-56", b" min left."))
+        ok &= check("the door is warned at five", warned())
+        ok &= check("given twenty more", left("+20", b" min left."))
+        time.sleep(1.0)
+        peer.lines.clear()
+        ok &= check("which run down again", left("-20", b" min left."))
+        ok &= check("and the door is warned again", warned())
+        c.send(b"\x03\x03\x03")
+        wait_plain(c, b"--> Back home.", 6)
+    finally:
+        for x in (c, s):
+            if x:
+                x.close()
+        peer.stop()
+    return ok
+
+
 def test_link_shared():
     """One satellite, several boards (1.2.0). This board owns the satellite
     test_radio_link paired; linkpeer plays a second board (Phantom BBS).
@@ -25294,7 +25345,7 @@ ORDER_NAMES = [
     "test_config_lights", "test_config_lights_ascii", "test_lights_frames", "test_lights_manual",
     "test_lights_count", "test_lights_order", "test_lights_wifi", "test_lights_silent", "test_lights_disk",
     # The radio link and doors (1.2.0): the pairing first, doors use it.
-    "test_radio_link", "test_doors", "test_doors_petscii", "test_link_shared", "test_sats",
+    "test_radio_link", "test_doors", "test_doors_warn_again", "test_doors_petscii", "test_link_shared", "test_sats",
     "test_version_shown",
     # SKIPs on the reference board: tools/harness.sh --board s3 runs it.
     "test_board_s3", "test_board_s3_silent", "test_board_s3_skin",
@@ -27675,6 +27726,7 @@ NEEDS = {
     # The link (1.2.0): the door sat and the shared satellite use the pairing
     # test_radio_link makes (linkpeer.state and the board's p/link/peers).
     "test_doors": ["test_radio_link"],
+    "test_doors_warn_again": ["test_radio_link"],
     "test_doors_petscii": ["test_radio_link"],
     "test_link_shared": ["test_radio_link"],
 }

@@ -618,6 +618,11 @@ inline void quiet() {
 // dismiss: a tap on the glass ends the show.
 inline void dismiss() { stopAll(); }
 
+// recolour: the theme changed. A copy part way starts again, or the frame
+// round the photo came out half in each theme for its whole minute (1.3.0);
+// a photo already up keeps its colours.
+inline void recolour() { if (g_phase == PH_COPY) g_row = 0; }
+
 inline bool showing() { return g_phase != PH_OFF; }
 inline bool copying() { return g_phase == PH_COPY; }
 inline bool started() { return g_started; }

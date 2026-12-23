@@ -2750,6 +2750,8 @@ void tick(uint32_t now) {
             skin::redraw();
             g_textAt = g_stripAt = 0;
             oweLight();
+        } else {
+            photoshow::recolour();
         }
     }
 #ifdef BBS_HAS_TOUCH
