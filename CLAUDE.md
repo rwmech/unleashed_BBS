@@ -2559,6 +2559,9 @@ this tree.
       its brief says so.
     - A PDF read as page images killed one agent's context. Give an agent
       questions for WebFetch, or a page budget.
+    - Sizes at dev.2 (aafa599, three boards): **ESP32-CAM 1,728 bytes of static
+      DRAM free**, Freenove 2,904, 4.3B 74,080. The ESP32-CAM's image is 93% of
+      its slot (109,168 left). All 23 have not been built since dev.1.
   - **Open from that round:** the system.cfg write is still one loop pass, and
     CAMERA SET makes the same call; the 357 ms backup-phase stall is probably
     the nightly backup (is it on at HQ?) and the 107 ms idle pass is not

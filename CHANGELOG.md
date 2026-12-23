@@ -145,6 +145,11 @@ only.
   not start or no test ran. `release.py` refuses a stale sdkconfig and a board
   profile with no image set.
 
+Built for three boards, no warnings; the other targets wait for the freeze.
+Static DRAM free: ESP32-CAM 1,728 (120 less than dev.1), Freenove 2,904 (112
+less), Waveshare 4.3B 74,080 (120 less). Images 1,463,696, 1,430,752 and
+1,601,584 bytes, about 11 KB more each.
+
 ## 1.3.0-dev.1, unreleased
 
 **Packet radio, a serial caller line, themes, and the network stack made
