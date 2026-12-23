@@ -4264,7 +4264,7 @@ def test_config_cycle_numbers():
     txt = "\n".join(rows)
     ok &= check("the zones are listed by number", "8 US Central (Chicago)" in txt and "35 Custom" in txt)
     ok &= check("and the string follows the zone picked by number",
-                "POSIX TZ string [CST6CDT,M3.2.0,M11.1.0, - clears]" in txt)
+                "POSIX TZ string [CST6CDT,M3.2.0,M11.1.0]" in txt)
     ok &= check("which saves", got == 0 and (cfg_line("tz") or "").endswith("= CST6CDT,M3.2.0,M11.1.0"))
     c.buf.clear()
     c.send(b"config board\r")
