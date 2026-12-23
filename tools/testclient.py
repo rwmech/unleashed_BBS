@@ -6056,9 +6056,16 @@ def test_lurk_hidden_minutes():
             text = (tmp / "data" / "user" / "users.txt").read_text()
             uid = int(re.search(r"\[" + handle + r"\][^\[]*?\bid = (\d+)", text).group(1))
             rec = (tmp / "data" / "user" / "callstats.dat").read_bytes()[uid * 16:uid * 16 + 16]
+            if len(rec) < 16:                    # nothing banked for them yet
+                return 0, 0
             _i, _l, _d, calls, mins = struct.unpack("<IIIHH", rec)
             return calls, mins
 
+        # A co-sysop in sight all along: DROP started their clock again and
+        # what it said was lost, hiding or no hiding.
+        d = ansi_login("MinuteSeen", port=port)
+        d.send(f"bye {CO1}\r".encode())
+        d.wait_for(b"access on node", 5)
         c = ansi_login("MinuteCo", port=port)
         node = c.node()
         c.send(f"bye {CO1}\r".encode())
@@ -6084,6 +6091,13 @@ def test_lurk_hidden_minutes():
         c.pump(1.0)
         ok &= check(f"DROP banks the hidden minute, not a call {figures('MinuteCo')}",    # catch
                     figures("MinuteCo") == (1, 2))
+        d.send(b"drop\r")
+        d.wait_for(b"access dropped", 5)
+        d.pump(1.0)
+        seen = figures("MinuteSeen")
+        ok &= check(f"and the minutes of one who never hid {seen}",                     # catch
+                    seen[0] == 0 and seen[1] >= 2)
+        d.close()
         s.send(b"bye testsysop\r")
         s.wait_for(b"Sysop:", 5)
         s.pump(0.5)
@@ -15916,6 +15930,7 @@ def test_last_node_ten():
     if MAX_NODES < 10:
         print("  SKIP  this profile has fewer than ten nodes")
         return True
+    time.sleep(0.5)      # the callers of the test before off their nodes, or one frees late
     fillers = [Caller(ansi=True) for _ in range(MAX_NODES - 1)]
     time.sleep(0.5 + MAX_NODES * 0.05)       # every node has to finish detection
     t = ansi_login("NodeTenCaller")
@@ -24326,7 +24341,7 @@ def test_ssh_lines():
         # down with it, which is how a run against the old build proves less
         # than it appears to (the 0.21.9 lesson, met again here).
         at_lines, at_port, at_cgnat = (page.find(b"SSH lines at once"),
-                                       page.find(b"SSH port"), page.find(b"CGNAT"))
+                                       page.find(b"SSH's own port"), page.find(b"CGNAT"))
         ok &= check("after the SSH port row, so no row above it moved",
                     at_cgnat >= 0 and at_cgnat < at_port < at_lines)
         rows = render_lines(s.buf)

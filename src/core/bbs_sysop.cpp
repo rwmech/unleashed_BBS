@@ -890,6 +890,9 @@ void Bbs::cmdDrop(Session& s, uint32_t now) {
         // the hidden part and banks its minutes, under the level they were
         // spent at and from the clock they were spent on.
         seenChanged(s, was);
+        // In sight all along: the clock starts again below, so what it says
+        // now is banked first, or DROP was a way past the daily limit.
+        if (was) saveCallStats(s, now, false);
         s.level      = Access::None;
         s.perms      = 0;
         s.dnd        = false;

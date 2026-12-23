@@ -2527,6 +2527,51 @@ this tree.
     a few hundred bytes needs somewhere to take them from first.
     It took five hours (6 to 29 minutes an env) where an earlier pass took 45
     minutes. Why was not looked into.
+  - **1.3.0-dev.2: a bug-fixing round, thirteen lanes at once (2026-12-23).**
+    CHANGELOG has what changed. What it taught:
+    - **HQ's lag may be the access point, not the board** (circumstantial). HQ
+      read -38 dBm while crawling and -75 to -78 after the reboot that cured
+      it, and stayed there. A board nobody moved does not lose 37 dB by
+      restarting: it more likely joined a different access point, because the
+      station picks the strongest at join and never roams. Nothing in our code
+      was found that accumulates. **The test:** the console logs `joined access
+      point <bssid> on channel N`; compare it before and after a reboot that
+      cures the lag.
+    - Two real receive-buffer holes were closed on the way: every PSRAM board
+      ran with no limit on out-of-order TCP buffers
+      (`LWIP_TCP_OOSEQ_MAX_PBUFS`), and mDNS ran below the SSH task. **Delete
+      the generated `sdkconfig.<env>` files after merging this**: board.h
+      catches a stale first value and nothing catches a stale second.
+    - **The KPC-3 Plus: the DB9 is the RADIO port.** The computer port is a DB25
+      female, DCE. The later model is USB only, with no RS-232, so this board
+      cannot use it. Users report that after days in KISS it hands packets over
+      late until it is reset; the cures they give are an RTS/CTS loop and
+      XFLOW OFF. HAM.md has the sources and what none of them says.
+    - **Review the fixes, not only the features.** Two independent reviews of
+      the merged fixes found two that lost data, both introduced that hour: an
+      upload deleted when its sender hung up after the last block, and R by
+      number rejecting a different file from the one shown.
+    - **Mutating by pattern can break something else.** A proof run "failed on
+      the old code" in all four checks because `sed` had changed two places.
+      Read which checks fail, not only that some do.
+    - **Parallel lanes share the scratchpad.** Five of them wrote `p1.py` or
+      `fix.py`, and two ran each other's patch. Each lane gets a subfolder, and
+      its brief says so.
+    - A PDF read as page images killed one agent's context. Give an agent
+      questions for WebFetch, or a page budget.
+  - **Open from that round:** the system.cfg write is still one loop pass, and
+    CAMERA SET makes the same call; the 357 ms backup-phase stall is probably
+    the nightly backup (is it on at HQ?) and the 107 ms idle pass is not
+    explained; `clk::dayKey` is 1 at every boot with no clock, so daily minutes
+    never reset on a board power-cycled daily with no network; the portmap and
+    announce reply parsers are not fuzzed yet.
+  - **Held for Rob, not merged: `ph-nonet` (4b5700d).** With a serial or radio
+    line on, the board waits 15 s for a network and then starts without one.
+    Never run on hardware.
+  - **For Rob, policy:** one address can hold all ten nodes before login (a key
+    every 59 s), telnet account failures earn the address no strike, and
+    nothing limits sign-ups per address. Proposed: 3 nodes not yet logged in
+    per address, and a cap on the time before login.
   - **Open, and Rob's: the board does nothing at all without a network.**
     `bbsTask` waits for Wi-Fi or Ethernet before `Bbs::begin`, so a TNC or a
     terminal on a serial line is dead on a board with no router in range,

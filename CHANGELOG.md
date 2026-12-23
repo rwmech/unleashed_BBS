@@ -24,6 +24,127 @@ Every released build of µnleashed BBS, newest first. Versions are `MAJOR.MINOR.
 
 A build is only marked **on hardware** once it has run on a real ESP32-WROOM-32E with a caller connected. Everything else is host-tested through `tools/testclient.py`.
 
+## 1.3.0-dev.2, unreleased
+
+**A round of bug fixing across the whole board, before 1.3.0.** Host-tested
+only.
+
+### Packet radio
+
+- **A Kantronics KPC-3 Plus is set up by the board**, fresh from the factory
+  or not: it answers the TNC's baud rate and callsign questions, turns its
+  software flow control off and puts it in KISS. HAM.md has the wiring (**its
+  DB9 is the radio port, not the computer port**) and a first bench checklist.
+- A TNC that never answers is reported as "no answer" in `HAM` and on the
+  console, instead of "in KISS mode". One still at its command prompt reads
+  `not in KISS` and is tried again.
+- Older TNCs (AX.25 1.x) stay connected. The link used to die at the first
+  poll.
+- A caller who lost the link can call again at once, by another digipeater
+  path too. A station that is always busy no longer keeps a line for ever, and
+  one that vanishes in a hang-up frees it in about three minutes, not ten.
+- Fewer needless polls at 1200 baud, and `HAM`'s count of resends works.
+- Radio calls are refused with Lines at 0 and while a new board is closed.
+- An empty line at the passphrase question is no longer a wrong answer.
+- `USER EDIT` says which account carries a callsign, and `-` takes it off.
+
+### Security
+
+- **A co-sysop's own password no longer clears the count of wrong ones**, so a
+  co-sysop cannot guess at the sysop's password without limit.
+- Wrong account passwords are counted when the lockout table is full. They
+  were not counted at all. Guesses queued on other lines are no longer
+  answered once a handle is locked.
+- A backup zip holding a file with an absurdly long name could corrupt memory
+  before the sysop was asked. Found by a new fuzz test, with three smaller ones:
+  a hang-up in a transfer left the next caller in binary mode, a wrong key at
+  "40 OR 80 COLUMNS" restarted its minute, and window sizes have a floor.
+- A caller who stops reading no longer holds the busy line for ever.
+
+### Files and forums
+
+- Files with spaces in their names can be downloaded, approved, described and
+  erased.
+- An upload that breaks off is removed, so it can be sent again. One the board
+  has all of is kept, even if the caller hangs up before the closing handshake.
+- P marks an upload still arriving, which cannot be approved, and R asks by name
+  before it throws one away.
+- `A` for all keeps the uploaders' descriptions and says which files could not
+  go in.
+- A full or failing card is reported, not called complete, in uploads,
+  downloads and backups to the card.
+- Folders of more than 253 files no longer list for ever.
+- `SD UNMOUNT` waits for a transfer and says whose. A transfer that moves
+  nothing for ten minutes is ended.
+- A forum's message count corrects itself after a failed card write.
+
+### Chat, staff and the call log
+
+- **HIDE and LURK look exactly like hanging up**, in the room, `LAST`, `CALLS`,
+  `WHOIS` and `PAGE`. Staff see the hidden part marked.
+- `DASH`: K and S no longer act on a caller who arrived after the screen was
+  drawn. The console says who kicked whom.
+- The room says when a caller is kicked or runs out of time. Votes and
+  squelches no longer pass to the next caller on that node.
+- Mail that cannot be delivered stays in the editor, and a reply can no longer
+  remove the wrong message.
+- The room says how many lines went by unseen.
+- Time staff spend hidden, and the time before a `DROP`, counts toward their
+  daily limit.
+
+### The serial caller line
+
+- Pausing with Ctrl-S no longer gets you hung up early, and a terminal left
+  paused no longer holds its node for ever.
+- A modem's RING no longer answers the line, and its NO CARRIER ends the call.
+  Typing those words does not.
+- A brief carrier drop no longer ends a call, and a terminal left on after
+  logoff no longer calls itself back.
+- 7E1 terminals get readable line art, 300 baud callers get their full time to
+  log in, and HOME works on a C64 with XON/XOFF on.
+
+### CONFIG and forms
+
+- **Saving a core CONFIG page no longer restarts the file areas, forums,
+  information pages or chat.** It opens 4 files instead of 32, so other callers
+  wait far less, and callers in the chat room stay there.
+- The `CONFIG` page list pages at 40 columns instead of scrolling its top away.
+- On plain ASCII, `-` empties an optional row and the prompt says so. A level
+  can be typed as a word: `staff` used to end on `all`, open to everybody. A
+  word that is no choice is refused.
+- Resizing a window across 80 columns no longer scrambles an open form.
+- A plugin waiting for an SD card starts at the next CONFIG save of any page.
+
+### Network and directory
+
+- **On boards with PSRAM, one caller on a bad link can no longer use up the
+  Wi-Fi receive buffers everybody shares.**
+- The console names the access point the board joined.
+- `PORTMAP NOW` asks for every port and the outside address, and `PORTMAP`
+  tells apart a router with no forwarding, one the board cannot follow, one
+  whose own rule has the port, and one that is full.
+- `ANNOUNCE` posts in the next round once DNS is back, and a "too often" reply
+  no longer looks like a lost listing.
+- Callers turned away by a full or shut-down board see the message instead of
+  a dropped connection.
+
+### Camera and satellites
+
+- The camera is free straight after a CONFIG save, and `SD UNMOUNT` works after
+  it is switched off part way through a snap (ESP32-S3-ETH).
+- `CAMERA SET` takes only yes or no where that is the choice, and leaves the
+  flash pin to `CONFIG camera`, which checks it.
+- A door is warned again when minutes were added after its first warning.
+
+### Documentation and tools
+
+- COMMANDS.md and PLUGINS.md were checked against the source and corrected.
+- **SyncTERM 1.9 and older cannot use SSH here on either port.** The CONFIG row
+  and the guides no longer say they can. Use 1.10a or a standard SSH client.
+- A test run now fails when a test is not listed, a login fails, the board does
+  not start or no test ran. `release.py` refuses a stale sdkconfig and a board
+  profile with no image set.
+
 ## 1.3.0-dev.1, unreleased
 
 **Packet radio, a serial caller line, themes, and the network stack made
