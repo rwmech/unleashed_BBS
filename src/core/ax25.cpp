@@ -198,6 +198,7 @@ bool decode(const uint8_t* b, size_t n, Frame& f) {
     // clear, a response the other way round. A frame with both alike comes
     // from a 1.x station; it is read as a command, as the Linux stack does.
     f.command = !( !destC && srcC );
+    f.legacy  = destC == srcC;
     if (at >= n) return false;                 // no control field
     f.ctl = b[at++];
     if (f.hasPid()) {
@@ -281,6 +282,15 @@ uint32_t Engine::t1For(const Conn& c) const {
     const uint8_t shift = c.rc > 6 ? 6 : c.rc;
     t <<= shift;
     if (t > cfg_.t1MaxMs) t = cfg_.t1MaxMs;
+    if (cfg_.airUs) {
+        // What has to leave the transmitter before an answer can come: the
+        // unacknowledged bytes of every link, and about 20 more a frame for
+        // the header, FCS and flags. Each digipeater sends it all again.
+        uint32_t bytes = 0;
+        for (uint8_t i = 0; i < count_; ++i)
+            bytes += conns_[i].sent + 20u * ((conns_[i].vs - conns_[i].va) & 7u);
+        t += static_cast<uint64_t>(bytes) * cfg_.airUs / 1000u * (c.npath + 1u);
+    }
     return static_cast<uint32_t>(t);
 }
 
@@ -420,11 +430,43 @@ void Engine::receive(const uint8_t* b, size_t n, uint32_t now) {
     pump(conns_[i], now);
 }
 
+// takePath: the way back to a station is the way its SABM came. Taken again
+// from every SABM: a caller who could not get through direct and tries by a
+// digipeater must not be answered on the path that did not work.
+namespace {
+void takePath(Conn& c, const Frame& f) {
+    c.npath = f.ndigi;
+    for (uint8_t j = 0; j < f.ndigi; ++j) c.path[j] = f.digi[f.ndigi - 1 - j];
+}
+
+// Whether a UA, DM or FRMR may be read as the response it is. A 1.x station
+// (a TNC-2 with AX25L2V2 off) sends both C bits alike, and the frame can be
+// nothing else.
+bool response(const Frame& f) { return !f.command || f.legacy; }
+} // namespace
+
+// restart: the sequence numbers from nought and no timer but T3, after a
+// SABM either way. What the far end had not acknowledged stays in the ring
+// and is cut afresh.
+void Engine::restart(Conn& c, const Frame& f, uint32_t now) {
+    takePath(c, f);
+    c.peerBusy = c.ownBusy = c.rejSent = c.ackPending = false;
+    c.vs = c.va = c.vr = 0;
+    c.sent = 0;
+    c.cut = 0;
+    c.cutBytes = 0;
+    for (auto& l : c.frameLen) l = 0;
+    c.rc = 0;
+    c.t1On = c.t2On = false;
+    c.state = State::Connected;
+    startT3(c, now);
+}
+
 void Engine::onDisconnected(const Frame& f, uint32_t now) {
     if (f.kind() == Kind::U) {
         const uint8_t t = f.type();
         if (t == C_SABM && f.command) {
-            bool ok = true;
+            bool ok = cfg_.accept;
             uint8_t slot = 0xFF;
             for (uint8_t j = 0; j < count_; ++j)
                 if (conns_[j].state == State::Disconnected) { slot = j; break; }
@@ -434,8 +476,7 @@ void Engine::onDisconnected(const Frame& f, uint32_t now) {
             Conn& c = conns_[slot];
             clearConn(c);
             c.remote = f.src;
-            c.npath = f.ndigi;
-            for (uint8_t j = 0; j < f.ndigi; ++j) c.path[j] = f.digi[f.ndigi - 1 - j];
+            takePath(c, f);
             c.incoming = true;
             c.state = State::Connected;
             ++c.framesIn;
@@ -457,11 +498,18 @@ void Engine::onDisconnected(const Frame& f, uint32_t now) {
 }
 
 void Engine::dispatch(Conn& c, uint8_t i, const Frame& f, uint32_t now) {
+    // SABME on a link we still hold: a 2.2 station that has lost it and is
+    // calling again. DM sends it back to SABM, as in onDisconnected, and the
+    // SABM is what resets the link. Unanswered, it tries SABME for a minute.
+    if (f.kind() == Kind::U && f.type() == C_SABME && f.command) {
+        sendUTo(f, C_DM, f.pf());
+        return;
+    }
     switch (c.state) {
     case State::AwaitingConnection:
         if (f.kind() == Kind::U) {
             const uint8_t t = f.type();
-            if (t == C_UA && !f.command && f.pf()) {
+            if (t == C_UA && response(f) && f.pf()) {
                 c.t1On = false;
                 c.vs = c.va = c.vr = 0;
                 c.rc = 0;
@@ -470,20 +518,19 @@ void Engine::dispatch(Conn& c, uint8_t i, const Frame& f, uint32_t now) {
                 const bool was = c.relink;
                 c.relink = false;
                 if (h_.event) h_.event(h_.ctx, i, was ? Event::Reset : Event::Connected, Reason::None);
-            } else if (t == C_DM && !f.command && f.pf()) {
+            } else if (t == C_DM && response(f) && f.pf()) {
                 drop(c, i, c.relink ? Reason::Frmr : Reason::Refused);
             } else if (t == C_SABM && f.command) {
                 // Both ends asked at once. Answer theirs and take the link.
+                restart(c, f, now);
                 sendU(c, C_UA, false, f.pf());
-                c.t1On = false;
-                c.vs = c.va = c.vr = 0;
-                c.rc = 0;
-                c.state = State::Connected;
-                startT3(c, now);
                 const bool was = c.relink;
                 c.relink = false;
                 if (h_.event) h_.event(h_.ctx, i, was ? Event::Reset : Event::Connected, Reason::None);
             } else if (t == C_DISC && f.command) {
+                // Re-establishing a link they are leaving: let them go. Only
+                // answered DM, our next SABM connected them again.
+                if (c.relink) { sendU(c, C_UA, false, f.pf()); drop(c, i, Reason::RemoteDisc); return; }
                 sendU(c, C_DM, false, f.pf());
             }
         }
@@ -492,8 +539,11 @@ void Engine::dispatch(Conn& c, uint8_t i, const Frame& f, uint32_t now) {
     case State::AwaitingRelease:
         if (f.kind() == Kind::U) {
             const uint8_t t = f.type();
-            if ((t == C_UA || t == C_DM) && !f.command && f.pf()) { drop(c, i, Reason::Local); return; }
-            if (t == C_SABM && f.command) { sendU(c, C_DM, false, f.pf()); return; }
+            if ((t == C_UA || t == C_DM) && response(f) && f.pf()) { drop(c, i, Reason::Local); return; }
+            // They have no link either, so there is nothing left to release:
+            // DM, and the line is free. Held until N2, a caller whose radio
+            // had dropped out was refused for minutes.
+            if (t == C_SABM && f.command) { sendUTo(f, C_DM, f.pf()); drop(c, i, Reason::Local); return; }
             if (t == C_DISC && f.command) { sendU(c, C_UA, false, f.pf()); return; }
             return;
         }
@@ -519,17 +569,8 @@ void Engine::onUFrame(Conn& c, uint8_t i, const Frame& f, uint32_t now) {
         // keeps the bytes and sends them again from the oldest
         // unacknowledged one, because the caller's screen is in there and a
         // reset on a noisy channel is far more common than a deliberate one.
+        restart(c, f, now);
         sendU(c, C_UA, false, f.pf());
-        c.peerBusy = c.ownBusy = c.rejSent = c.ackPending = false;
-        c.vs = c.va = c.vr = 0;
-        c.sent = 0;
-        c.cut = 0;
-        c.cutBytes = 0;
-        for (auto& l : c.frameLen) l = 0;
-        c.rc = 0;
-        c.t1On = c.t2On = false;
-        c.state = State::Connected;
-        startT3(c, now);
         if (h_.event) h_.event(h_.ctx, i, Event::Reset, Reason::None);
         return;
     }
@@ -538,8 +579,8 @@ void Engine::onUFrame(Conn& c, uint8_t i, const Frame& f, uint32_t now) {
         drop(c, i, Reason::RemoteDisc);
         return;
     }
-    if (t == C_DM && !f.command) { drop(c, i, Reason::RemoteDm); return; }
-    if (t == C_FRMR && !f.command) { establish(c, now); return; }
+    if (t == C_DM && response(f)) { drop(c, i, Reason::RemoteDm); return; }
+    if (t == C_FRMR && response(f)) { establish(c, now); return; }
     // UA unexpected here, UI, XID, TEST: nothing to do. The SDL would
     // re-establish on a stray UA; a duplicate UA from a slow digipeater is
     // the usual cause, and tearing the link down for it loses the caller.
@@ -551,8 +592,10 @@ void Engine::onSFrame(Conn& c, uint8_t i, const Frame& f, uint32_t now) {
     if (t != C_RR && t != C_RNR && t != C_REJ && t != C_SREJ) return;
     c.peerBusy = (t == C_RNR);
     const uint8_t nr = f.nr();
-    // An enquiry: answer it whatever state, with our own readiness.
-    if (f.command && f.pf()) sendS(c, c.ownBusy ? C_RNR : C_RR, false, true);
+    // An enquiry: answer it whatever state, with our own readiness. Not a
+    // 1.x station's, which has no enquiry: its RR with the bit set is the
+    // answer to ours, and answering that would go round for ever.
+    if (f.command && f.pf() && !f.legacy) sendS(c, c.ownBusy ? C_RNR : C_RR, false, true);
     if (!nrValid(c, nr)) { ++c.nrErrors; return; }     // ax25.h: dropped, not reset
 
     if (c.state == State::Connected) {
@@ -572,7 +615,7 @@ void Engine::onSFrame(Conn& c, uint8_t i, const Frame& f, uint32_t now) {
 
     // Timer recovery: only an answer to our poll (a response with F set)
     // takes the link back to Connected.
-    if (!f.command && f.pf()) {
+    if (response(f) && f.pf()) {
         c.t1On = false;
         ackUpTo(c, nr);
         c.rc = 0;
@@ -634,12 +677,14 @@ void Engine::onIFrame(Conn& c, uint8_t i, const Frame& f, uint32_t now) {
 void Engine::pump(Conn& c, uint32_t now) {
     if (c.state != State::Connected) return;
     if (!c.peerBusy) {
+        bool cut = false;
         for (;;) {
             const uint8_t ahead = static_cast<uint8_t>((c.vs - c.va) & 7);
             if (ahead >= cfg_.k) break;
             uint16_t len;
             if (ahead < c.cut) {
                 len = c.frameLen[c.vs];               // a resend: the same bytes
+                ++c.resent;
             } else if (c.cutBytes < c.held && c.cut < 7) {
                 len = static_cast<uint16_t>(c.held - c.cutBytes);
                 // A short frame waits gatherMs for the rest of what is being
@@ -659,7 +704,9 @@ void Engine::pump(Conn& c, uint32_t now) {
             c.vs = static_cast<uint8_t>((c.vs + 1) & 7);
             c.sent = static_cast<uint16_t>(c.sent + len);
             if (!c.t1On) { c.t3On = false; startT1(c, now); }
+            cut = true;
         }
+        if (cut && c.t1On) c.t1Len = t1For(c);    // the whole burst, not its first frame
     } else if ((c.vs != c.va || c.sent < c.held) && !c.t1On) {
         startT1(c, now);                      // keep asking the busy station
     }
@@ -678,6 +725,13 @@ void Engine::poll(uint32_t now) {
         Conn& c = conns_[i];
         if (c.state == State::Disconnected) continue;
         if (c.fresh) { c.fresh = false; c.wroteAt = now; }
+        if (c.closing) {
+            if (c.held != c.closeHeld) { c.closeHeld = c.held; c.closeAt = now; }
+            else if (plat::since(now, c.closeAt) >= cfg_.closeMs) {
+                disconnect(i, now, true);
+                continue;
+            }
+        }
 
         // Room again after RNR: say so.
         if (c.ownBusy && h_.room && h_.room(h_.ctx, i) >= (c.refused ? c.refused : 1)) {
@@ -800,6 +854,7 @@ void Engine::disconnect(uint8_t i, uint32_t now, bool immediate) {
         startT1(c, now);
         return;
     }
+    if (!c.closing) { c.closeHeld = c.held; c.closeAt = now; }
     c.closing = true;
     pump(c, now);
 }

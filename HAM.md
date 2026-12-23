@@ -129,7 +129,8 @@ The station's callsign identifies the caller; nobody types a handle.
   asks for five of its letters by position, all different:
   `Passphrase letters 3 7 1 8 5:`. The caller types those five letters (spaces
   between them are fine, case is not asked about). Wrong, and the same letters
-  are asked again; three wrong a call hangs up.
+  are asked again; three wrong a call hangs up. An empty line is not an
+  answer: a terminal that sends a CR as the link comes up costs nothing.
 - **Every question counts as a strike against the handle when it is asked**,
   and a right answer clears them. So hanging up on the question costs what a
   wrong answer does: after five strikes in 15 minutes the handle is locked for
@@ -148,6 +149,11 @@ The station's callsign identifies the caller; nobody types a handle.
 - **No staff over radio**, whatever is typed: `BYE <password>` is a plain
   logoff and nothing is compared or counted. Remembered staff access never
   comes back over radio either.
+
+A call is carried by one account at a time, first come first served. Staff
+with USERS put a wrong claim right in USER EDIT: setting the call on the right
+account names the one that has it, and there an empty Callsign (or a lone `-`,
+on plain ASCII) takes it off, passphrase and all.
 
 ## What a radio caller gets
 

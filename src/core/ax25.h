@@ -142,6 +142,8 @@ struct Frame {
     bool     repeated[kMaxDigis] = {};   // the H bit
     uint8_t  ndigi   = 0;
     bool     command = true;    // AX.25 2.0 C bits: dest 1, src 0
+    bool     legacy  = false;   // both C bits alike: a 1.x station, which
+                                // does not say command or response
     uint8_t  ctl     = 0;
     uint8_t  pid     = PID_NONE;
     const uint8_t* info = nullptr;
@@ -212,6 +214,16 @@ struct Config {
     // as its own I-frame is a header, a flag and a TXDELAY apiece. A full
     // paclen goes at once. 0 cuts at once (the tests' engines).
     uint32_t gatherMs = 0;
+    // airUs: microseconds a byte takes on the air, 0 for "do not count it".
+    // A KISS TNC never says when a frame has gone out, so T1 starts as the
+    // frame is queued, and a full window at 1200 baud is about as long as T1
+    // itself. T1 is stretched by what is waiting ahead of the answer, every
+    // link's, since they share the one transmitter.
+    uint16_t airUs    = 0;
+    // closeMs: how long disconnect() waits with nothing acknowledged before
+    // it sends DISC over what is still queued. A station that answers every
+    // poll with RNR never gives up its line otherwise.
+    uint32_t closeMs  = 120000;
 };
 
 // One connection. Plain data: the plugin allocates an array of these at
@@ -231,6 +243,8 @@ struct Conn {
     uint16_t refused    = 0;      // the I frame turned away for room; busy clears at this much
     uint16_t nrErrors   = 0;      // frames dropped for an N(R) outside V(A)..V(S)
     bool     closing    = false;  // disconnect() asked: DISC once the ring drains
+    uint16_t closeHeld  = 0;      // held when last looked at while closing,
+    uint32_t closeAt    = 0;      // and when that last moved (Config::closeMs)
     bool     incoming   = false;
     Reason   why        = Reason::None;
     // Timers: a stamp, a length, and whether it is running at all.
@@ -338,6 +352,7 @@ private:
     void clearConn(Conn& c);
     void drop(Conn& c, uint8_t i, Reason r);
     void startT1(Conn& c, uint32_t now);
+    void restart(Conn& c, const Frame& f, uint32_t now);
     void startT3(Conn& c, uint32_t now) { c.t3On = true; c.t3At = now; }
     uint32_t t1For(const Conn& c) const;
     void fill(Frame& f, const Conn& c, bool command) const;

@@ -89,6 +89,7 @@ bool ieqc(char a, char b) {
 }
 
 constexpr uint8_t kAsk = 5;                     // letters asked a login
+constexpr uint8_t kBlanks = 5;                  // empty lines let by at the question
 
 }  // namespace
 
@@ -121,7 +122,9 @@ void Bbs::rfStart(Session& s, uint32_t now) {
     t.nl(tl);
     t.text(tl, buf);
     t.nl(tl);
-    if (closedTo(s) && users::count() > 0) {
+    // Accounts or none: a telnet caller may make a new board's first account,
+    // but nobody can over the radio, and a guest is not let in while closed.
+    if (closedTo(s)) {
         hangup(s, "Closed by the sysop for now. 73.", now);
         return;
     }
@@ -205,6 +208,7 @@ void Bbs::rfFound(Session& s, users::Lookup r, const char* handle, uint32_t now)
                 } while (again);
                 pos[i] = p;
             }
+            pos[kAsk] = 0;                         // empty lines so far (rfAnswer)
             s.passTries = 0;
             char buf[48];
             snprintf(buf, sizeof(buf), "Hello %s.", s.user);
@@ -294,6 +298,15 @@ void Bbs::rfAnswer(Session& s, uint32_t now) {
         if (n < kAsk) got[n++] = *p;
         else over = true;
     }
+    if (n == 0) {
+        // An empty line is no answer: many terminals, and people, send a CR
+        // as the link comes up. It is not a wrong one, and nothing is asked
+        // again (air time); a station that sends only those is let go.
+        uint8_t& blanks = reinterpret_cast<uint8_t*>(s.pwC)[kAsk];
+        if (++blanks <= kBlanks) { s.ed.begin(BBS_PASS_MAX, LineEditor::F_STAY); return; }
+        hangup(s, "No answer. 73.", now);
+        return;
+    }
     s.ed = LineEditor();
     if (logins_.locked(s.user, now)) {             // locked by another of this call's links
         memset(s.pwC, 0, sizeof(s.pwC));
@@ -303,6 +316,16 @@ void Bbs::rfAnswer(Session& s, uint32_t now) {
     UserRec fresh;                                 // as it is now: locked meanwhile?
     if (users::lookup(s.user, fresh) != users::Lookup::Found) {
         hangup(s, "That account is gone.", now);
+        return;
+    }
+    // Still this station's: staff may have taken the call off the account
+    // since the question was asked.
+    char mine[8], theirs[8];
+    baseOf(s.line ? s.line->name : "", mine, sizeof(mine));
+    baseOf(fresh.callsign, theirs, sizeof(theirs));
+    if (!theirs[0] || strcmp(mine, theirs) != 0) {
+        memset(fresh.rfPass, 0, sizeof(fresh.rfPass));
+        hangup(s, "That call is not on the account now.", now);
         return;
     }
     bool ok = n == kAsk && !over;
@@ -384,8 +407,8 @@ uint8_t Bbs::addRadioFields(Session& s, uint8_t n) {
     addField(s, n, L("Callsign", "Radio callsign"), s.edit.callsign,
              static_cast<uint8_t>(sizeof(s.edit.callsign) - 1), FF_NONE);
     if (at < Form::kMaxFields)
-        s.fields[at].note = s.term.cols() >= 60 ? "Your call, as on the air. Blank for none."
-                                               : "As on the air. Blank: none.";
+        s.fields[at].note = s.term.cols() >= 60 ? "Your call, as on the air. Blank or - for none."
+                                               : "As on the air. Blank or -: none.";
     if (s.edit.callsign[0]) {
         at = n;
         // One already set shows as stars and the first key replaces it, but
@@ -420,11 +443,14 @@ bool Bbs::checkRadioFields(Session& s) {
     const int8_t ci = fieldFor(s, s.edit.callsign);
     if (ci < 0) return true;                        // the rows were not on this form
     char* call = s.edit.callsign;
+    // A lone "-" is none, as it is for a password on a plain ASCII form,
+    // where Enter keeps what is there and nothing else could take it off.
+    if (!strcmp(call, "-")) call[0] = '\0';
     for (char* p = call; *p; ++p) *p = static_cast<char>(toupper(static_cast<unsigned char>(*p)));
     if (call[0]) {
         ax25::Addr a;
         if (!ax25::validCall(call) || !ax25::parseCall(call, a)) {
-            s.form.fail(static_cast<uint8_t>(ci), "A call like N0CALL or N0CALL-7", s.term, s.tl);
+            s.form.fail(static_cast<uint8_t>(ci), "A call like N0CALL-7, or - for none", s.term, s.tl);
             return false;
         }
         ax25::formatCall(a, call, sizeof(s.edit.callsign));
@@ -437,9 +463,19 @@ bool Bbs::checkRadioFields(Session& s) {
             // be asked this account's letters and could never get in.
             UserRec other;
             const users::Lookup r = users::byCall(base, s.edit.id, other);
-            const bool handle = users::lookup(base, other) == users::Lookup::Found && other.id != s.edit.id;
+            // Only when nobody carries it: the lookup fills `other`, and the
+            // account named after the call is often the one being edited.
+            const bool handle = r != users::Lookup::Found &&
+                                users::lookup(base, other) == users::Lookup::Found && other.id != s.edit.id;
             if (r == users::Lookup::Found || handle) {
-                s.form.fail(static_cast<uint8_t>(ci), "That call is another account's", s.term, s.tl);
+                // Staff are told whose, so they can take it off there: no
+                // list shows callsigns.
+                char msg[40];
+                if (s.formKind == FormKind::UserEdit)
+                    snprintf(msg, sizeof(msg), "That call is %.20s's", other.handle);
+                else
+                    snprintf(msg, sizeof(msg), "That call is another account's");
+                s.form.fail(static_cast<uint8_t>(ci), msg, s.term, s.tl);
                 return false;
             }
             if (r == users::Lookup::Error) {

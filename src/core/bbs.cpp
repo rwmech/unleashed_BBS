@@ -2851,6 +2851,10 @@ void Bbs::heapWatch(uint32_t now) {
 // a socket is on this list; a new one must be added, or every board using it
 // reports a leak.
 // ---------------------------------------------------------------------------
+#if defined(BBS_HOST) && BBS_HAS_HAM
+namespace ham { uint8_t hostSockets(); }      // BBS_HOST_TNC's TCP link (plugins/ham.cpp)
+#endif
+
 uint8_t Bbs::socketsKnown() const {
     uint32_t n = (lfd_ >= 0) ? 1u : 0u;
 #if BBS_HAS_SSH
@@ -2866,6 +2870,9 @@ uint8_t Bbs::socketsKnown() const {
     n += backup_.sockets();
     if (portmap::status().asking) ++n;
     n += announce::sockets();
+#if defined(BBS_HOST) && BBS_HAS_HAM
+    n += ham::hostSockets();
+#endif
     return static_cast<uint8_t>(n > 255 ? 255 : n);
 }
 
