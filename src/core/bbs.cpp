@@ -1030,6 +1030,38 @@ void Bbs::openSession(Session& s, int fd, const char* ip, uint32_t ipAddr, Role 
 }
 
 // ---------------------------------------------------------------------------
+// logCall: see bbs.h. One path for a hang-up and for going hidden, so LAST,
+// CALLS and WHOIS cannot tell the two apart. The hidden part is not another
+// call of the account's: WHOIS would show its last call moving hours after
+// everybody was told they had gone.
+// ---------------------------------------------------------------------------
+void Bbs::logCall(Session& s, uint32_t now, bool hidden) {
+    uint32_t secs = (now - s.loginAt) / 1000u;
+    // loginEpoch moves on when staff hide or show, loginAt (the clock of the
+    // time limits) does not: the shorter of the two is this part of the call.
+    const uint32_t e = clk::epoch();
+    if (s.loginEpoch && e >= s.loginEpoch && e - s.loginEpoch < secs) secs = e - s.loginEpoch;
+    CallRec r;
+    strncpy(r.user, s.user, BBS_USER_MAX);
+    strncpy(r.ip, s.ip, sizeof(r.ip) - 1);
+    r.node    = s.id;
+    r.term    = static_cast<uint8_t>(s.term.type());
+    r.charset = static_cast<uint8_t>(s.term.charset());
+    uint8_t rank = s.rank > static_cast<uint8_t>(s.level) ? s.rank : static_cast<uint8_t>(s.level);
+    r.flags   = static_cast<uint8_t>((s.role == Role::Sysop ? CallRec::F_SYSOP : 0) |
+                                     (hidden ? CallRec::F_HIDDEN : 0) |
+                                     (s.guest ? CallRec::F_GUEST : 0) |
+                                     (s.term.radio() ? CallRec::F_RF : 0) |
+                                     (!s.guest && rank >= static_cast<uint8_t>(Access::Sysop)
+                                          ? CallRec::F_RANK_SYSOP
+                                          : (!s.guest && rank ? CallRec::F_RANK_CO : 0)));
+    r.start   = s.loginEpoch;
+    r.secs    = secs;
+    calllog::append(r);
+    if (!hidden) saveCallStats(s, now, secs);    // queued: written by a later pass (1.1.2)
+}
+
+// ---------------------------------------------------------------------------
 // closeSession: log the call, bank the minutes, tell the others, release
 // ---------------------------------------------------------------------------
 void Bbs::closeSession(Session& s, const char* why, uint32_t now) {
@@ -1056,25 +1088,9 @@ void Bbs::closeSession(Session& s, const char* why, uint32_t now) {
             if (plugins::running(i) && p->onPresence) p->onPresence(s);
         }
         s.owner = 0xFF;
-        uint32_t secs = (now - s.loginAt) / 1000u;
-        CallRec r;
-        strncpy(r.user, s.user, BBS_USER_MAX);
-        strncpy(r.ip, s.ip, sizeof(r.ip) - 1);
-        r.node    = s.id;
-        r.term    = static_cast<uint8_t>(s.term.type());
-        r.charset = static_cast<uint8_t>(s.term.charset());
-        uint8_t rank = s.rank > static_cast<uint8_t>(s.level) ? s.rank : static_cast<uint8_t>(s.level);
-        r.flags   = static_cast<uint8_t>((s.role == Role::Sysop ? CallRec::F_SYSOP : 0) |
-                                         (s.guest ? CallRec::F_GUEST : 0) |
-                                         (s.term.radio() ? CallRec::F_RF : 0) |
-                                         (!s.guest && rank >= static_cast<uint8_t>(Access::Sysop)
-                                              ? CallRec::F_RANK_SYSOP
-                                              : (!s.guest && rank ? CallRec::F_RANK_CO : 0)));
-        r.start   = s.loginEpoch;
-        r.secs    = secs;
-        calllog::append(r);
-
-        saveCallStats(s, now);            // queued: written by a later pass (1.1.2)
+        // Staff who went hidden had their call logged as it read to everybody
+        // else, ended there; what is left is the hidden part (logCall).
+        logCall(s, now, !s.visible || s.lurk);
         // The sysop node too since 1.3.0: a visible sysop hanging up used to
         // say nothing while LURK must say exactly what hanging up says, so a
         // silent logoff would have been the tell. Hidden staff leave quietly,
@@ -3048,7 +3064,7 @@ __attribute__((noinline)) static uint32_t accountIdNow(const char* handle) {
 // ---------------------------------------------------------------------------
 // saveCallStats: at logoff, count the call and the day's minutes
 // ---------------------------------------------------------------------------
-void Bbs::saveCallStats(Session& s, uint32_t now) {
+void Bbs::saveCallStats(Session& s, uint32_t now, uint32_t secs) {
     // One 16-byte record in place since 1.1.2 (users::statsPut), not users.txt
     // parsed and written back whole: that was every account on every
     // hang-up, 28 block erases at 250 accounts, each one stopping both cores.
@@ -3064,7 +3080,7 @@ void Bbs::saveCallStats(Session& s, uint32_t now) {
     if (s.guest || s.role == Role::Busy || !s.acctId) return;
     const uint32_t id = s.acctGen == users::idGen() ? s.acctId : accountIdNow(s.user);
     if (!id) return;
-    uint32_t mins = ((now - s.loginAt) / 1000u + 59u) / 60u;
+    uint32_t mins = (secs + 59u) / 60u;
     users::statsAdd(id, s.loginEpoch, clk::dayKey(now),
                     static_cast<uint16_t>(mins > 0xFFFF ? 0xFFFF : mins),
                     s.role == Role::Caller && !unlimited(s));

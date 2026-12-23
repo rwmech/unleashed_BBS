@@ -194,6 +194,7 @@ static void mirror(const CallRec& r) {
             static_cast<unsigned>((r.secs + 59u) / 60u),
             (r.flags & CallRec::F_GUEST) ? "\tguest" :
             (r.flags & CallRec::F_SYSOP) ? "\tsysop" : "",
+            (r.flags & CallRec::F_HIDDEN) ? "\thidden" :
             (r.flags & CallRec::F_RF) ? "\tradio" : "");
     fflush(f);
     fclose(f);
@@ -337,7 +338,8 @@ static bool writeRec(const CallRec& r) {
         // Counted from the midnight today() last worked out. If the day has
         // turned since, today() sees a new midnight and counts the file
         // again, this record included, so a stale addition is never read.
-        if (g_todayStart && r.start >= g_todayStart && g_today < 0xFFFF) ++g_today;
+        if (g_todayStart && r.start >= g_todayStart && g_today < 0xFFFF &&
+            !(r.flags & CallRec::F_HIDDEN)) ++g_today;
     } else {
         plat::log("calllog: write failed");
     }
@@ -399,7 +401,7 @@ uint8_t countSince(uint32_t epoch) {
     if (fseek(f, slotOffset(0), SEEK_SET) != 0) return 0;
     for (uint16_t i = 0; i < g_hdr.count; ++i) {
         if (fread(&r, sizeof(r), 1, f) != 1) break;
-        if (r.start && r.start >= epoch) ++n;
+        if (r.start && r.start >= epoch && !(r.flags & CallRec::F_HIDDEN)) ++n;
     }
     return n;
 }

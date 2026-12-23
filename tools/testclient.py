@@ -4907,6 +4907,55 @@ def test_dash_pick():
     return ok
 
 
+def test_dash_kick_changed_line():
+    """K on a line somebody new has taken since the frame was drawn is a
+    redraw, not a kick (power hour).
+
+    DASH 30 is half a minute old when it is acted on. K kicked whoever was on
+    the picked node by then, one key and no question, and that caller read
+    "Disconnected by sysop" out of nowhere. **The catch: the parent kicks the
+    new caller.** And the console names who did the kicking."""
+    print("DASH: K on a line that changed hands")
+    old = ansi_login("KickOld")
+    n = int(old.node())
+    drain(old)
+    s = cfg_sysop("KickBoss")
+    drain(s)
+    s.buf.clear()
+    s.send(b"dash 30\r")
+    s.wait_for(b"DASHBOARD", 5)
+    s.pump(0.8)
+    for _ in range(n):
+        s.send(DOWN)
+        s.pump(0.25)
+    s.pump(1.0)
+    old.send(b"bye\r")
+    old.wait_closed(15)
+    old.close()
+    time.sleep(0.6)
+    new = ansi_login("KickNew")
+    ok = check("the next caller is on the same node", int(new.node()) == n)
+    drain(new)
+    new.buf.clear()
+    s.buf.clear()
+    s.send(b"k")
+    s.pump(1.5)
+    new.pump(1.0)
+    ok &= check("K does not kick them", b"Disconnected" not in new.buf)          # catch
+    ok &= check("it draws the frame again, with who is there now",
+                b"KickNew" in plain(s.buf) and b"disconnected" not in plain(s.buf))
+    s.pump(1.5)
+    s.buf.clear()
+    s.send(b"k")
+    ok &= check("K on the frame that shows them does kick",
+                new.wait_for(b"Disconnected by sysop", 6))
+    ok &= check("and says who went", s.wait_for(f"Node {n} disconnected. (KickNew)".encode(), 5))
+    new.close()
+    s.close()
+    time.sleep(0.5)
+    return ok
+
+
 def test_dash_narrow():
     """DASH at 40 columns: three pages, each no taller or wider than the
     terminal (1.1.0). An ANSI terminal reporting 40x25 gets the C64's layout,
@@ -5737,7 +5786,7 @@ def test_sysop_burst_wrong():
 
 
 def test_drop_after_lurk():
-    """DROP after LURK reads as calling in (1.3.0). LURK says "left node S";
+    """DROP after LURK reads as calling in (1.3.0). LURK says "logged off";
     DROP put the same person back in WHO with nothing said, and their real
     logoff then said "left" a second time. A catch: on the merge before the
     review DROP posts nothing."""
@@ -5748,7 +5797,7 @@ def test_drop_after_lurk():
     drain(s)
     watcher.buf.clear()
     s.send(b"lurk\r")
-    ok = check("LURK reads as a logoff", watcher.wait_for(b"*** DropSysop left node S", 8))
+    ok = check("LURK reads as a logoff", watcher.wait_for(b"*** DropSysop logged off", 8))
     watcher.buf.clear()
     s.send(b"drop\r")
     ok &= check("DROP then reads as a login",
@@ -5782,7 +5831,7 @@ def test_lurk_reads_as_hangup():
     s.send(b"lurk\r")
     s.wait_for(b"Lurking", 5)
     ok = check("LURK reads as a logoff to everybody else",
-               watcher.wait_for(b"*** LurkSysop left node S", 8))
+               watcher.wait_for(b"*** LurkSysop logged off", 8))
     watcher.buf.clear()
     s.buf.clear()
     s.send(b"hide\r")
@@ -5840,8 +5889,114 @@ def test_lurk_reads_as_hangup():
     s.wait_closed(15)
     s.close()
     ok &= check("a visible sysop hanging up says so, in the same words",
-                watcher.wait_for(b"*** LurkSysop left node S", 12))
+                watcher.wait_for(b"*** LurkSysop logged off", 12))
     watcher.close()
+    time.sleep(0.5)
+    return ok
+
+
+def _whois_calls(c, handle):
+    """The call count WHOIS shows for an account, None when it shows none."""
+    c.buf.clear()
+    c.send(f"whois {handle}\r".encode())
+    c.wait_for(b" calls", 5)
+    c.pump(0.4)
+    m = re.search(rb", (\d+) calls", plain(c.buf))
+    return int(m.group(1)) if m else None
+
+
+def test_lurk_leaves_no_trace():
+    """Nothing a caller can ask for tells a lurk from a hang-up (power hour).
+
+    LURK read as hanging up in the notices only. The call was logged when
+    the sysop really went, so LAST, CALLS and WHOIS all said "still here";
+    PAGE answered "not taking pages" for a line WHO called free; and the
+    leave line named node S, where no caller had seen anybody arrive. Now
+    going invisible logs the call as a hang-up does, the hidden part is a
+    record of its own that only staff see, and PAGE says what WHO says.
+
+    **The catches, on the parent: the node in the leave line, PAGE, WHOIS
+    and the co-sysop's LAST row.**"""
+    print("Sysop: LURK leaves no trace a caller can read")
+    w = ansi_login("TraceWatch")
+    drain(w)
+    s = cfg_sysop("TraceSysop")
+    drain(s)
+    before = _whois_calls(w, "TraceSysop")
+    drain(w)
+    w.buf.clear()
+    s.send(b"lurk\r")
+    s.wait_for(b"Lurking", 5)
+    ok = check("the leave line does not name the sysop node",                    # catch
+               w.wait_for(b"*** TraceSysop logged off", 8) and b"node S" not in plain(w.buf))
+    w.buf.clear()
+    w.send(b"page s anybody there\r")
+    ok &= check("PAGE says of a lurker what it says of an empty line",           # catch
+                w.wait_for(b"Nobody is on node S.", 5))
+    after = None
+    for _ in range(8):                       # the figures are written a pass or two later
+        after = _whois_calls(w, "TraceSysop")
+        if after != before:
+            break
+    ok &= check(f"WHOIS counts the call as ended ({before} then {after})",       # catch
+                before is not None and after == before + 1)
+    s.send(b"bye\r")
+    s.wait_closed(15)
+    s.close()
+    time.sleep(1.0)
+    ok &= check("and the real hang-up adds nothing a caller can see",
+                _whois_calls(w, "TraceSysop") == after)
+
+    if CO1:
+        c = ansi_login("TraceCo")
+        node = c.node()
+        c.send(f"bye {CO1}\r".encode())
+        c.wait_for(b"access on node", 5)
+        drain(c)
+        drain(w)
+        w.buf.clear()
+        c.send(b"hide\r")
+        ok &= check("a hidden co-sysop's leave line is a caller's",
+                    w.wait_for(f"*** TraceCo left node {node}".encode(), 8))
+        w.pump(0.5)
+
+        def rows(v):
+            v.buf.clear()
+            v.send(b"last\r")
+            v.wait_for(b"Last callers", 5)
+            v.pump(0.8)
+            got = [r for r in render_lines(v.buf) if "TraceCo " in r]
+            drain(v)
+            return got
+        r1 = rows(w)
+        ok &= check("LAST shows the call as soon as they hide", len(r1) == 1)    # catch
+        w.buf.clear()
+        w.send(f"page {node} anybody there\r".encode())
+        ok &= check("PAGE to their line says nobody is on it",
+                    w.wait_for(f"Nobody is on node {node}.".encode(), 5))
+        c.send(b"bye\r")
+        c.wait_closed(15)
+        c.close()
+        time.sleep(1.0)
+        r2 = rows(w)
+        ok &= check("and LAST reads the same once they really go", r2 == r1)
+        s = cfg_sysop("TraceSysop")
+        drain(s)
+        got = rows(s)
+        ok &= check("staff see both parts, the hidden one marked",
+                    len(got) == 2 and "hidden" in got[0] and "hidden" not in got[1])
+        naws(s, 40, 25)
+        s.buf.clear()
+        s.send(b"last\r")
+        s.wait_for(b"Last callers", 5)
+        s.pump(0.8)
+        narrow = [r.rstrip() for r in render_lines(s.buf, cols=40)]
+        ok &= check("and at 40 columns too, inside 39",
+                    any("TraceCo" in r and "hidden" in r for r in narrow) and
+                    max(len(r) for r in narrow) <= 39)
+        drain(s)
+        s.close()
+    w.close()
     time.sleep(0.5)
     return ok
 
@@ -23755,6 +23910,183 @@ def test_room_line_full_says_so():
     return ok
 
 
+def _in_room(*callers):
+    for x in callers:
+        x.send(b"chat\r")
+        x.wait_for(b"here.", 5)
+        x.pump(0.4)
+        x.buf.clear()
+
+
+def test_room_hears_every_ending():
+    """The room is told when a caller in it is cut off (power hour).
+
+    KICK, the time limit, the idle limit and SHUTDOWN all take the session
+    out of the room before the logoff hook runs, and that hook asked whether
+    the caller was in the room now: no, so nothing was said, and they stayed
+    in everybody's head as still there. **The catch: the parent says nothing.**
+    A vote belongs to the caller who cast it, too: the next caller on that
+    node was told they had voted already."""
+    print("Chat room: cut off in the room, and the vote left behind")
+    a = ansi_login("EndsAy")
+    b = ansi_login("EndsBee")
+    c = ansi_login("EndsCee")
+    d = ansi_login("EndsDee")
+    nc = c.node()
+    na = a.node()
+    _in_room(a, b, c, d)
+    a.send(f"/vk {nc}\r".encode())
+    ok = check("a vote opens", b.wait_for(b"vote to remove EndsCee", 5))
+    b.pump(0.5)
+    b.buf.clear()
+    s = cfg_sysop("EndsBoss")
+    drain(s)
+    s.send(f"kick {na}\r".encode())
+    a.wait_closed(15)
+    a.close()
+    ok &= check("the room hears a kicked caller go",                             # catch
+                b.wait_for(f"#{na}:EndsAy) logged off".encode(), 8) or
+                f"#{na}:EndsAy) logged off".encode() in plain(b.buf))
+    s.send(b"lurk\r")
+    s.wait_for(b"Lurking", 5)
+    e = ansi_login("EndsEee")
+    if check("the next caller has the same node", e.node() == na):
+        _in_room(e)
+        # Staff on the board, not in the room: the vote is still the room's.
+        e.send(f"/vk {nc}\r".encode())
+        e.pump(1.5)
+        ok &= check("their vote is their own, not the last caller's",            # catch
+                    b"voted already" not in plain(e.buf) and b"1 of" in plain(e.buf))
+    else:
+        ok = False
+
+    # A lurker in the room: a private or a vote must not find them.
+    s.buf.clear()
+    s.send(b"chat\r")
+    s.wait_for(b"here.", 5)
+    s.pump(0.5)
+    b.buf.clear()
+    b.send(b"/p s are you there\r")
+    ok &= check("a private to a lurker is a private to nobody",                  # catch
+                b.wait_for(b"to somebody in the room.", 5))
+    b.buf.clear()
+    b.send(b"/p s*\r")
+    ok &= check("nor can they be stuck to", b.wait_for(b"Nobody on that node.", 5))   # catch
+    b.buf.clear()
+    b.send(f"/vk {nc}\r".encode())
+    b.pump(1.5)
+    ok &= check("and a vote is not told staff are here", b"Staff are here" not in plain(b.buf))   # catch
+    for x in (b, c, d, e, s):
+        x.close()
+    time.sleep(0.5)
+    return ok
+
+
+def test_room_reply_then_shell_mail():
+    """Mail answered from the room, then mail written from the shell (power
+    hour). What the room said while the reply was written is shown when it
+    is sent, as it is after S and D; and a caller writing mail at the shell
+    is not in the room, though the last message they read was read there.
+    **The catches: on the parent the held line waits for somebody else to
+    speak, the writer is listed in /s, and the shell prompt comes back
+    twice.**"""
+    print("Chat room: a reply from the room, then mail from the shell")
+    a = ansi_login("ReplyAy")
+    b = ansi_login("ReplyBee")
+    drain(a)
+    drain(b)
+    b.send(b"mail ReplyAy hello from the shell\r")
+    b.wait_for(b"Left for", 5)
+    drain(b)
+    _in_room(a, b)
+    a.send(b"/e\r")
+    ok = check("the message opens in the room", a.wait_for(b"[R]eply", 5))
+    a.send(b"r")
+    a.wait_for(b"/s", 5)
+    a.pump(0.4)
+    b.send(b"said while you wrote\r")
+    b.pump(0.6)
+    a.send(b"an answer\r")
+    a.pump(0.4)
+    a.buf.clear()
+    a.send(b"/s\r")
+    a.wait_for(b"Left for", 6)
+    a.pump(1.0)
+    ok &= check("what the room said meanwhile is shown",                         # catch
+                b"said while you wrote" in plain(a.buf))
+    a.send(b"/q\r")
+    a.wait_for(b"Main", 5)
+    a.pump(0.5)
+    a.buf.clear()
+    a.send(b"mail ReplyBee\r")
+    a.wait_for(b"/s", 5)
+    b.buf.clear()
+    b.send(b"/s\r")
+    b.wait_for(b" in Main", 5)
+    b.pump(0.5)
+    roster = plain(b.buf).split(b"/s")[-1]   # below any notice that they left
+    ok &= check("somebody writing mail at the shell is not in the room",         # catch
+                b"ReplyAy" not in roster and b"1 in " in roster)
+    if not ok:
+        print("        " + repr(plain(b.buf)[-300:]))
+    a.send(b"short\r")
+    a.pump(0.3)
+    a.buf.clear()
+    a.send(b"/a\r")
+    a.wait_for(b"Nothing sent.", 5)
+    a.pump(1.0)
+    ok &= check("one prompt, not two, after the editor",                         # catch
+                plain(a.buf).count(b"Main:") == 1)
+    b.send(b"/q\r")
+    b.pump(0.5)
+    drain(b)
+    if mail_box(b):
+        mail_empty(b)
+    a.close()
+    b.close()
+    time.sleep(0.5)
+    return ok
+
+
+def test_room_lines_scrolled_past():
+    """Lines the room outran while a caller was reading are said to have
+    gone, not dropped in silence (power hour). **The catch: the parent shows
+    what is left of the ring as though it were everything.**"""
+    print("Chat room: more said than the room remembers")
+    a = ansi_login("ScrollAy")
+    b = ansi_login("ScrollBee")
+    drain(a)
+    b.send(b"mail ScrollAy hello\r")
+    b.wait_for(b"Left for", 5)
+    drain(b)
+    talk = [b, ansi_login("ScrollCee"), ansi_login("ScrollDee"), ansi_login("ScrollEee")]
+    _in_room(a, *talk)
+    a.send(b"/e\r")
+    a.wait_for(b"[R]eply", 5)
+    for i in range(15):                      # 60 lines into a ring of 48
+        for t in talk:
+            t.send(f"line {i}\r".encode())
+        for t in talk:
+            t.pump(0.05)
+        if i >= 7:
+            time.sleep(0.8)                  # inside each caller's rate
+    a.buf.clear()
+    a.send(b"d")
+    a.wait_for(b"Deleted.", 5)
+    a.pump(1.5)
+    seen = plain(a.buf)
+    ok = check("the caller is told how many went by",                            # catch
+               re.search(rb"\d+ lines? went by unseen", seen) is not None)
+    for _ in range(3):                       # what one buffer does not hold waits for a key
+        a.send(b"\r")
+        a.pump(0.8)
+    ok &= check("and still gets the newest", b"line 14" in plain(a.buf))
+    for t in [a] + talk:
+        t.close()
+    time.sleep(0.5)
+    return ok
+
+
 # ---------------------------------------------------------------------------
 # Packet radio (1.3.0): tools/fake_tnc.py is the TNC and the stations on its
 # air, KISS over TCP, and each test runs a copy of this board pointed at it
@@ -24329,7 +24661,7 @@ GROUPS = {
     # a change to it can break either end.
     "messaging": ["mail", "forums", "chat", "room_commands", "room_new", "room_quit",
                   "survives_notice", "config_forum", "room_time", "bell", "codes_in",
-                  "room_narrow", "room_private", "room_squelch", "room_line_full",
+                  "room_narrow", "room_private", "room_squelch", "room_line_full", "room_hears", "room_reply", "room_lines",
                   "long_help", "info_pages", "operator", "notices_in", "ring_mail",
                   "sysop_account", "mail_in_place", "time_warn"],
     # The subsystems that own a session and draw their own screens.
@@ -24391,14 +24723,14 @@ ORDER_NAMES = [
     "test_announce_badges", "test_announce_directory",
     "test_chat", "test_room_commands", "test_room_new_commands", "test_room_private", "test_room_quit_logoff",
     "test_room_time_staff_only", "test_time_warn_in_plugins", "test_bell", "test_codes_in_messages", "test_fx_codes", "test_room_narrow_effects",
-    "test_room_narrow_whole_line", "test_room_line_full_says_so", "test_room_private_own_tag", "test_last_node_ten", "test_room_squelch_ten",
+    "test_room_narrow_whole_line", "test_room_line_full_says_so", "test_room_hears_every_ending", "test_room_reply_then_shell_mail", "test_room_lines_scrolled_past", "test_room_private_own_tag", "test_last_node_ten", "test_room_squelch_ten",
     "test_long_help",
     "test_info_pages",
     "test_mail", "test_prompt_survives_notice", "test_menus", "test_sysinfo", "test_calls_one_screen", "test_signs_name_board", "test_hardware",
     "test_config", "test_config_plugin_state", "test_config_widths", "test_config_theme", "test_config_colours_fits",
     # The dashboard (1.1.0). test_dash_pick kicks its own caller and nobody
     # else's; test_dash_waiting leaves mail only for its own sysop account.
-    "test_dash_frame", "test_dash_pick", "test_dash_narrow", "test_dash_wide", "test_dash_all",
+    "test_dash_frame", "test_dash_pick", "test_dash_kick_changed_line", "test_dash_narrow", "test_dash_wide", "test_dash_all",
     "test_dash_ascii", "test_dash_petscii", "test_dash_waiting", "test_dash_card_age", "test_nodes_columns",
     # After test_config: test_operator_ends reloads the config through
     # cfg_reload, which leaves the account cap at 200, and test_config's own
@@ -24409,7 +24741,7 @@ ORDER_NAMES = [
     "test_sysop_burst", "test_sysop_burst_wrong",
     # The staff password that cannot be exhausted (1.3.0): on a copy.
     "test_sysop_spill_hold",
-    "test_lurk_reads_as_hangup", "test_drop_after_lurk",
+    "test_lurk_reads_as_hangup", "test_drop_after_lurk", "test_lurk_leaves_no_trace",
     "test_config_parser_rules", "test_config_guards", "test_config_semicolon", "test_config_token_length", "test_config_info_page_note", "test_photos_config",
     "test_config_timezone", "test_config_tz_bad", "test_config_cycle_numbers", "test_config_silent",
     "test_config_sd_plugin",

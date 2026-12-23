@@ -1971,7 +1971,8 @@ void Bbs::dashCall(Session& s, uint8_t back, NodePlan plan) {
     char mark[2] = { markForFlags(r.flags), '\0' };
     rowSeg(s, Color::LightBlue, callNode(r).t, col);
     rowSeg(s, markColor(mark[0]), mark, col);
-    const char* term = (r.flags & CallRec::F_RF) ? "Radio"
+    const char* term = (r.flags & CallRec::F_HIDDEN) ? "hidden"
+                     : (r.flags & CallRec::F_RF) ? "Radio"
                      : Term::nameOf(static_cast<TermType>(r.term), static_cast<Charset>(r.charset));
     switch (plan) {
         case NodePlan::Wide:
@@ -2573,6 +2574,15 @@ void Bbs::dashKey(Session& s, int k, uint32_t now) {
     bool snoop = k == 's' || k == 'S';
     if ((!kick && !snoop) || s.dashSel >= kNodeRows) return;
     const Session* o = nodeAt(s.dashSel);
+    // Somebody who took the line since the frame was drawn is not who the
+    // sysop picked: DASH 30 is up to half a minute old, and K is one key with
+    // no question. Draw it again instead, and the next K is about them. A
+    // second more than the frame's age, for the eye and the finger.
+    if (o && o->st != SState::Free) {
+        const uint32_t period = static_cast<uint32_t>(s.watchSecs) * 1000u;
+        const uint32_t age = s.watchNext ? plat::since(now, s.watchNext - period) : period;
+        if (plat::since(now, o->connectedAt) < age + 1000u) { restart(false); return; }
+    }
     const char* verb = kick ? "KICK" : "SNOOP";
     if (!o || !findCommand(verb, s)) return;
     char line[16];
@@ -2625,7 +2635,7 @@ bool Bbs::rowLast(Session& s) {
     while (back < total) {
         bool ok = calllog::get(back, r);
         ++back;
-        if (!ok || ((r.flags & CallRec::F_SYSOP) && !staff)) continue;
+        if (!ok || ((r.flags & (CallRec::F_SYSOP | CallRec::F_HIDDEN)) && !staff)) continue;
         s.listIdx = static_cast<uint8_t>(back + 2);
 
         char when[16];
@@ -2642,6 +2652,11 @@ bool Bbs::rowLast(Session& s) {
         if (wide && sysop) snprintf(buf, sizeof(buf), "%c%-20.20s %s %-10.10s %-11s %4u %s", mk, h, node.t, term, when, mins, r.ip);
         else if (wide)     snprintf(buf, sizeof(buf), "%c%-20.20s %s %-10.10s %-11s %4u", mk, h, node.t, term, when, mins);
         else               snprintf(buf, sizeof(buf), "%c%-11.11s %s %-11s %4u", mk, h, node.t, when, mins);
+        // The part of a call spent hidden, to staff alone: 39 at 40, 75 at 80.
+        if (r.flags & CallRec::F_HIDDEN) {
+            size_t len = strlen(buf);
+            snprintf(buf + len, sizeof(buf) - len, " hidden");
+        }
         rowText(s, Color::Grey, buf);
         return true;
     }
@@ -3251,6 +3266,7 @@ void Bbs::cmdCalls(Session& s) {
     for (uint8_t i = 0; i < n; ++i) {
         CallRec r;
         if (!calllog::get(i, r) || !r.start) continue;
+        if (r.flags & CallRec::F_HIDDEN) continue;             // its call is counted already
         char hh[4];
         clk::fmtEpoch(hh, sizeof(hh), "%H", r.start);
         if (hh[0] < '0' || hh[0] > '9') continue;              // clock was not set
@@ -3580,19 +3596,19 @@ void Bbs::cmdPage(Session& s, const char* arg) {
     // caller just read, which said node 4 was free, and leaves them thinking
     // the board is broken or that somebody is ignoring them.
     //
-    // Hidden and DND deliberately stay lumped together with each other: a
-    // caller must not be able to tell a hidden staff member from one who has
-    // switched pages off, because that would make HIDE detectable by
-    // probing. Nothing is given away by admitting a line is empty, since WHO
-    // already shows exactly that.
-    if (!to->loggedIn || to->role == Role::Busy) {
+    // Hidden staff are an empty line to a caller too (1.3.0). They used to be
+    // lumped with DND, on the grounds that HIDE must not show by probing, and
+    // that was the probe: WHO calls their line free and everybody has been
+    // told they left, so "not taking pages" could only mean a lurker. Staff
+    // see hidden lines in WHO, and are told what is so.
+    const bool hidden = !to->visible || to->lurk;
+    if (!to->loggedIn || to->role == Role::Busy || (hidden && !s.perms)) {
         char buf[48];
         snprintf(buf, sizeof(buf), "Nobody is on node %s.", nodeName(*to).t);
         t.color(tl, Color::LightRed);
         t.text(tl, buf);
         return;
     }
-    bool hidden = !to->visible || to->lurk;
     if (to->dnd || hidden || offAir(s, *to)) {
         char buf[40];
         snprintf(buf, sizeof(buf), "Node %s is not taking pages.", nodeName(*to).t);
