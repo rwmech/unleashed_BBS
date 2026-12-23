@@ -851,9 +851,13 @@ line_local = auto     ; yes, no, or auto: the board's own network only when line
 
 - **How a call starts and ends.** `idle`: the first key on a quiet line
   answers it (that key is not passed on), and the idle limit or a logoff
-  ends it. `dcd`: the line answers while the pin's signal is active (a
-  modem's carrier, or a terminal's DTR on a null modem) and hangs up the
-  moment it drops. `dtr`: as `idle`, and the board holds its own DTR active
+  ends it. A modem's own words are not a key: `RING`, `OK`, `NO CARRIER` and
+  the like leave the line alone, `CONNECT` answers it, and `NO CARRIER` on a
+  line of its own ends the call (verbose codes, `ATV1`; a modem set to
+  numbers wants `dcd`). `dcd`: the line answers when the pin's signal goes
+  active (a modem's carrier, or a terminal's DTR on a null modem) and hangs
+  up a fifth of a second after it drops, so a bounce ends nobody's call.
+  After a logoff with the carrier still up, a key calls again. `dtr`: as `idle`, and the board holds its own DTR active
   on the pin while the line is ready and drops it for a moment at every
   hang-up, so a modem hangs up too. After a call the line rests for a
   second and a half before it answers again.
@@ -871,12 +875,19 @@ line_local = auto     ; yes, no, or auto: the board's own network only when line
   staff on the line for the rest of the fifteen, since a line has no
   address to ban.
 - **Flow control.** `xonxoff` takes Ctrl-S and Ctrl-Q as the terminal's own
-  (they never reach the board), except during a file transfer, whose blocks
-  may hold either byte; a line that moves files is better on `none` or
+  (they never reach the board), and sends the same two to the terminal when
+  a paste outruns the caller's output. Not during a file transfer, whose
+  blocks may hold either byte, nor for a PETSCII caller, whose HOME and
+  cursor down they are; a line that moves files is better on `none` or
   `rtscts`. `rtscts` needs both pins.
+- **Seven data bits** (`7E1`, `7O1`): an ANSI terminal gets its colours and
+  plain ASCII in place of line drawing. PETSCII and file transfers need
+  `8N1`.
 - **Idle.** The line's limit runs on the same clock as a telnet caller's
   idle timeout, so it pauses where that one does (in the chat room, in the
-  serial bridge, for a caller given `TIME n -1`).
+  serial bridge, for a caller given `TIME n -1`). Pausing the screen with
+  Ctrl-S counts as a key, so the limit runs from the pause, and a terminal
+  left paused that long is hung up wherever its caller is.
 - The terminal is detected as over telnet, with no telnet: an ANSI terminal
   that answers the cursor probe gets ANSI, anything else is asked for
   PETSCII or ASCII. A CONFIG save of this page from the line itself keeps

@@ -1283,6 +1283,10 @@ void Bbs::flush(Session& s, uint32_t now) {
         panelMoved_ = static_cast<uint16_t>(panelMoved_ | (1u << s.id));   // the panel's pips
 #endif
         txBytes_ += static_cast<uint32_t>(sent);
+        // Before the login, a serial caller's clock starts when the question
+        // has reached them (1.3.0): a welcome at 300 baud takes most of the
+        // minute the handle prompt gives, and it was running all the while.
+        if (s.line && s.line->kind == cline::Kind::Serial && !s.loggedIn && !s.idleWarned) s.lastInput = now;
     }
 }
 
@@ -1459,6 +1463,10 @@ void Bbs::onDetected(Session& s, uint32_t now) {
         // 0xFF is a byte like any other (a file transfer crosses intact).
         s.term.setIacEscape(false);
         s.tn.setEnabled(false);
+        // Seven data bits (7E1): an ANSI terminal's colours and cursor, and
+        // art in ASCII, because the eighth bit never arrives.
+        if ((s.line->flags & cline::F_7BIT) && s.term.isAnsi())
+            s.term.setType(TermType::Ansi, Charset::Ascii, s.det.cols(), s.det.rows());
     } else
 #if BBS_HAS_SSH
     if (s.link) {
@@ -2567,6 +2575,10 @@ bool Bbs::offerSysop(Session& s) {
     const SysConfig& c = syscfg::get();
     if (s.guest || s.role != Role::Caller || s.level >= Access::Sysop) return false;
     if (s.line && (s.line->flags & cline::F_NOSTAFF)) return false;   // never asked over radio
+    // Nor on a line that has had its wrong ones this window: staffPassword
+    // refuses a right answer there too, and ends the call for it.
+    if (s.line && s.line->staffFails >= BBS_BAN_TRIES &&
+        plat::since(plat::millis(), s.line->staffAt) < BBS_BAN_WINDOW_MS) return false;
     if (c.sysopDefault || !c.sysopPass[0]) return false;
     if (!s.edit.id || !bbsu::ieq(s.edit.handle, s.user)) return false;
     if (sysop_.st != SState::Free && !localCaller(s)) return false;

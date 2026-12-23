@@ -109,6 +109,12 @@ uint8_t  g_node    = BBS_MAX_NODES;
 uint8_t  g_lst     = L_IDLE;
 uint32_t g_holdAt = 0, g_holdMs = 0, g_lastPoll = 0;
 bool     g_xoff    = false;              // the terminal sent XOFF: hold output
+uint32_t g_xoffAt  = 0;                  // since when (a pause has the idle limit too)
+bool     g_rxOff   = false;              // the board sent XOFF: the terminal holds its keys
+bool     g_rxWant  = false;              // what it should have been told (keysOff)
+bool     g_spent   = false;              // this carrier has had its call: a key or a new one answers
+uint8_t  g_dcdN    = 0;                  // carrier polls in a row against the state the line is in
+uint8_t  g_ncAt    = 0;                  // how much of kNoCarrier the modem has just said
 // The control pin stop() left as it was for a call still on: released when
 // that call ends (lineEnded) or by a start() that does not carry it on.
 int      g_relPin  = -1;
@@ -128,7 +134,16 @@ cline::Line g_line;
 // is held back by the XOFF before it (the core only asks for input while
 // there is output room, and an XON left in the UART would never be read).
 // Heap, at the caller line's start, like the bridge's scrollback.
-constexpr uint16_t kInRing = 256;
+// Room for a tick's worth at 115200 above the mark where a terminal on
+// XON/XOFF is told to hold its keys, and well above it at any speed a
+// terminal of the kind that has XON/XOFF runs at.
+constexpr uint16_t kInRing  = 1024;
+constexpr uint16_t kInHigh  = 512;       // XOFF to the terminal from here
+constexpr uint16_t kInLow   = 64;        // and XON again
+constexpr uint32_t kPauseMs = 2000;      // an XOFF this long is a person's pause, not a buffer
+constexpr uint8_t  kDcdUp   = 2;         // carrier polls (50 ms) before it is believed: up
+constexpr uint8_t  kDcdDown = 4;         // and down, so a bounce does not end a call
+constexpr uint8_t  kWakeMax = 64;        // what an idle line looks at before it answers
 uint8_t* g_in     = nullptr;
 uint16_t g_inHead = 0, g_inLen = 0;
 uint32_t g_inLost = 0;                   // keys dropped with the ring full
@@ -380,6 +395,46 @@ void release() {
     g_relPin = -1;
 }
 
+// lineFlags: what the core is told about the line, at a start and a call.
+uint8_t lineFlags() {
+    return static_cast<uint8_t>((isLocal() ? cline::F_LOCAL : 0) | (g_bits < 8 ? cline::F_7BIT : 0));
+}
+
+// keysOff: XOFF or XON to the terminal, so a paste waits in it rather than
+// being lost here. False while the UART has no room for it, and then it goes
+// ahead of the caller's next output (lineWrite), which would otherwise take
+// every byte of room there is for as long as there is a screen to send.
+bool keysSay() {
+    if (g_rxOff == g_rxWant) return true;
+    const uint8_t c = g_rxWant ? 0x13 : 0x11;
+    if (plat::serialWrite(kPort, &c, 1) != 1) return false;
+    g_rxOff = g_rxWant;
+    return true;
+}
+
+void keysOff(bool off) {
+    g_rxWant = off;
+    keysSay();
+}
+
+// modemTalk: what an idle line heard is a modem's report rather than
+// somebody at a key. Answering a RING sends the terminal probe at a modem
+// that is still ringing, and many drop the call for it; answering NO
+// CARRIER starts a call with nobody there. CONNECT is the call. Verbose
+// codes, as modems send them: a line of their own, in capitals.
+bool modemTalk(const char* t) {
+    if (strstr(t, "CONNECT")) return false;
+    while (*t == '\r' || *t == '\n' || *t == ' ') ++t;
+    static const char* const kSays[] = { "RING", "NO CARRIER", "OK\r", "ERROR", "BUSY", "NO DIAL", "NO ANSWER" };
+    for (const char* w : kSays) if (!strncmp(t, w, strlen(w))) return true;
+    return false;
+}
+
+// The far end went, in a modem's words, for a line with no carrier pin. The
+// line feed ahead of it is what a caller's Enter does not send, so typing
+// the words (a room full of old hands will) ends nobody's call.
+constexpr char kNoCarrier[] = "\nNO CARRIER\r";
+
 // hold: the line rests before it answers again, so the keys of a caller who
 // is still typing at a goodbye do not start the next call, and a modem told
 // to hang up by DTR has time to.
@@ -388,40 +443,70 @@ void hold(uint32_t now, uint32_t ms) {
     g_holdAt = now;
     g_holdMs = ms;
     g_xoff   = false;
+    g_dcdN   = 0;
+    keysOff(false);
     setDtr(false);
 }
 
 // drain: the UART into the input ring. XON and XOFF are the line's, not
 // the caller's, and are taken out, except while a file transfer has the
 // session's input raw (a block may hold either byte; such a line wants
-// flow none or RTS/CTS for transfers, and COMMANDS.md says so).
-void drain() {
+// flow none or RTS/CTS for transfers, and COMMANDS.md says so). Except on
+// PETSCII too, where they are HOME and cursor down.
+void drain(Session* s, uint32_t now) {
     uint8_t buf[64];
-    Session* s = Bbs::instance().lineSession(g_line);
-    const bool strip = g_flow == FLOW_XON && !(s && s->rawInput);
+    const bool raw   = s && s->rawInput;
+    const bool strip = g_flow == FLOW_XON && !raw && !(s && s->term.isPet());
     if (!strip) g_xoff = false;                          // a transfer's bytes are its own
     for (int pass = 0; pass < 4; ++pass) {               // at most 256 bytes a tick
         const size_t room = g_in ? kInRing - g_inLen : 0;
-        // With the ring full, read on only to find an XON: the caller's
-        // output is held and the core is asking for nothing, and keys typed
-        // into a paused terminal are dropped. Otherwise only what fits, so
-        // nothing a transfer sends is ever thrown away: the rest waits in
-        // the UART's own buffer (and RTS holds the far end, with rtscts).
-        const bool scan = strip && g_xoff && room == 0;
-        if (!room && !scan) return;
-        const size_t want = scan || room >= sizeof(buf) ? sizeof(buf) : room;
+        // With XON/XOFF the line is always read to its end, the ring full
+        // or not: an XOFF left behind keys in the UART pauses the output
+        // seconds after it was pressed, and an XON never comes at all. A
+        // terminal that keeps to XON/XOFF has been told to hold its keys
+        // long before the ring is full (keysOff, below); one that does not,
+        // or keys typed into a paused screen, lose the ones past it.
+        // Otherwise only what fits, so nothing a transfer sends is ever
+        // thrown away: the rest waits in the UART's own buffer (and RTS
+        // holds the far end, with rtscts).
+        if (!room && !strip) break;
+        const size_t want = strip || room >= sizeof(buf) ? sizeof(buf) : room;
         size_t n = plat::serialRead(kPort, buf, want);
-        if (!n) return;
+        if (!n) break;
         g_rxBytes += static_cast<uint32_t>(n);
         for (size_t i = 0; i < n; ++i) {
             const uint8_t b = buf[i];
-            if (strip && b == 0x13) { g_xoff = true;  continue; }
-            if (strip && b == 0x11) { g_xoff = false; continue; }
+            if (strip && b == 0x13) {
+                if (!g_xoff) { g_xoff = true; g_xoffAt = now; }
+                continue;
+            }
+            if (strip && b == 0x11) {
+                // Letting the screen go on is a key press as far as the
+                // idle limits care: what was paused is still to be read.
+                if (g_xoff && s && plat::since(now, g_xoffAt) >= kPauseMs) {
+                    s->lastInput  = now;
+                    s->idleWarned = false;
+                }
+                g_xoff = false;
+                continue;
+            }
+            if (!raw && g_hang != HANG_DCD) {
+                g_ncAt = static_cast<uint8_t>(b == static_cast<uint8_t>(kNoCarrier[g_ncAt]) ? g_ncAt + 1
+                                              : b == '\n' ? 1 : 0);
+                if (!kNoCarrier[g_ncAt]) {
+                    g_ncAt = 0;
+                    if (!g_line.drop) g_line.drop = "carrier lost";
+                }
+            }
             if (!g_in || g_inLen >= kInRing) { ++g_inLost; continue; }
             g_in[(g_inHead + g_inLen) % kInRing] = b;
             ++g_inLen;
         }
     }
+    // Never while the terminal has the board paused: one that stops sending
+    // altogether at an XOFF could then never send the XON that ends it.
+    if (!strip || g_xoff || g_inLen <= kInLow) keysOff(false);
+    else if (g_inLen >= kInHigh)               keysOff(true);
 }
 
 // The Line's three callbacks (line.h). Never back into the session from
@@ -438,7 +523,16 @@ size_t lineRead(cline::Line&, uint8_t* buf, size_t cap) {
 }
 
 size_t lineWrite(cline::Line&, const uint8_t* d, size_t n) {
-    if (!g_running || g_xoff) return 0;
+    if (!g_running || g_xoff || !keysSay()) return 0;
+    // Seven data bits: a byte over 0x7F leaves as another character, and
+    // the probe's PETSCII clear (0x93) leaves as XOFF, which stops the
+    // terminal answering it. NUL, which every terminal ignores.
+    uint8_t low[128];
+    if (g_bits < 8) {
+        if (n > sizeof(low)) n = sizeof(low);
+        for (size_t i = 0; i < n; ++i) low[i] = d[i] < 0x80 ? d[i] : 0;
+        d = low;
+    }
     size_t w = plat::serialWrite(kPort, d, n);
     g_txBytes += static_cast<uint32_t>(w);
     return w;
@@ -449,7 +543,14 @@ void lineEnded(cline::Line&, const char* why) {
               why ? why : "", static_cast<unsigned>(g_inLost));
     g_inHead = g_inLen = 0;
     g_inLost = 0;
-    if (g_running && g_mode == MODE_CALLER) { hold(plat::millis(), 1500); return; }
+    if (g_running && g_mode == MODE_CALLER) {
+        // The board ended it with the carrier still up: the caller is still
+        // there, or a terminal is simply left on, and answering the same
+        // carrier again would ring the line round for ever with nobody at it.
+        g_spent = g_hang == HANG_DCD && sigActive();
+        hold(plat::millis(), 1500);
+        return;
+    }
     release();                                           // switched off with the call on
     if (!g_running) {
         free(g_in);
@@ -463,11 +564,14 @@ const cline::Ops kLineOps = { lineRead, lineWrite, lineEnded };
 // told in plain words, since it has no session to be shown a screen in.
 void answer(uint32_t now) {
     const char* why = nullptr;
-    g_line.flags = isLocal() ? cline::F_LOCAL : 0;
+    g_line.flags = lineFlags();
+    g_spent  = false;
+    g_ncAt   = 0;
+    g_dcdN   = 0;
+    g_inHead = g_inLen = 0;
     if (Bbs::instance().lineOpen(g_line, static_cast<uint16_t>(1u << g_node), now, &why)) {
         g_lst    = L_ON;
         g_xoff   = false;
-        g_inHead = g_inLen = 0;
         plat::log("serial: caller line answered on node %u", static_cast<unsigned>(g_node));
         return;
     }
@@ -475,6 +579,7 @@ void answer(uint32_t now) {
         say("\r\nThis board has been shut down by the sysop.\r\n");
     else
         say("\r\nThe line is busy. Try again in a minute.\r\n");
+    g_spent = g_hang == HANG_DCD;                        // told once a carrier, not every 5 s
     hold(now, 5000);
 }
 
@@ -489,15 +594,31 @@ void lineTick(uint32_t now) {
 
     if (g_lst == L_ON) {
         if (!g_line.open()) { hold(now, 1500); return; }    // ended without word: rest anyway
-        drain();
-        if (poll && !sigActive() && !g_line.drop) g_line.drop = "carrier lost";
+        Session* s = Bbs::instance().lineSession(g_line);
+        drain(s, now);
+        if (poll) {
+            g_dcdN = sigActive() ? 0 : static_cast<uint8_t>(g_dcdN + 1);
+            if (g_dcdN >= kDcdDown) {
+                g_dcdN = 0;
+                if (!g_line.drop) g_line.drop = "carrier lost";
+            }
+        }
         // The idle limit on the session's own clock, which the core pauses
         // where it pauses a telnet caller's (inside a plugin, TIME n -1),
         // so the line never cuts off somebody a socket would have kept.
-        Session* s = Bbs::instance().lineSession(g_line);
-        if (s && !g_line.drop && s->owner == 0xFF && !Bbs::instance().unlimited(*s) &&
-            s->st != SState::Closing &&
-            plat::since(now, s->lastInput) >= static_cast<uint32_t>(g_idleMin) * 60000u)
+        //
+        // Pausing the screen (XOFF) is a key press to both: the limits run
+        // from the pause, not from the last key before it. And a pause has
+        // the line's limit too, inside a plugin included, or a terminal
+        // left paused in the chat room would keep the node for ever.
+        const uint32_t limit  = static_cast<uint32_t>(g_idleMin) * 60000u;
+        const uint32_t paused = g_xoff ? plat::since(now, g_xoffAt) : 0;
+        if (s && paused >= kPauseMs && plat::since(now, s->lastInput) > paused) {
+            s->lastInput  = g_xoffAt;
+            s->idleWarned = false;
+        }
+        if (s && !g_line.drop && !Bbs::instance().unlimited(*s) && s->st != SState::Closing &&
+            (paused >= limit || (s->owner == 0xFF && plat::since(now, s->lastInput) >= limit)))
             Bbs::instance().lineHangup(g_line, "No key for a while: hanging up.", now);
         return;
     }
@@ -505,13 +626,36 @@ void lineTick(uint32_t now) {
     uint8_t buf[64];
     size_t n = plat::serialRead(kPort, buf, sizeof(buf));   // a wake-up key is not a keystroke
     if (n) g_rxBytes += static_cast<uint32_t>(n);
+    // A break, or a cable going in, reads as NUL or 0xFF: not a key.
+    size_t keys = 0;
+    for (size_t i = 0; i < n; ++i) if (buf[i] && buf[i] != 0xFF) buf[keys++] = buf[i];
     if (g_lst == L_HOLD) {
         if (plat::since(now, g_holdAt) < g_holdMs) return;
         g_lst = L_IDLE;
         setDtr(true);
         return;
     }
-    if (g_hang == HANG_DCD ? (poll && sigActive()) : n > 0) answer(now);
+    if (g_hang == HANG_DCD) {
+        if (g_spent && keys && sigActive()) { answer(now); return; }   // still there, and wants another
+        if (!poll) return;
+        if (!sigActive()) { g_dcdN = 0; g_spent = false; return; }
+        if (!g_spent && ++g_dcdN >= kDcdUp) answer(now);
+        return;
+    }
+    // The first key answers, a moment after it: long enough for the rest of
+    // a modem's report to arrive, since both start with the same byte. The
+    // ring is free to hold it, with no call on.
+    if (keys) {
+        for (size_t i = 0; i < keys && g_in && g_inLen < kWakeMax; ++i) g_in[g_inLen++] = buf[i];
+        g_holdAt = now;
+        return;
+    }
+    if (!g_inLen || plat::since(now, g_holdAt) < 60u + 30000u / (g_baud ? g_baud : 300u)) return;
+    char said[kWakeMax + 1];
+    memcpy(said, g_in, g_inLen);
+    said[g_inLen] = '\0';
+    g_inHead = g_inLen = 0;
+    if (!modemTalk(said)) answer(now);
 }
 
 // ---------------------------------------------------------------------------
@@ -577,11 +721,12 @@ bool startLine(Bbs& bbs) {
         plat::log("serial: node %u is the radio's, so the line is on node %u",
                   static_cast<unsigned>(asked), static_cast<unsigned>(g_node));
     const bool on = g_line.open() && (g_line.node == g_node || g_line.node == 0);
-    if (!on) g_inHead = g_inLen = 0;
+    if (!on) { g_inHead = g_inLen = 0; g_spent = false; }
+    g_ncAt = g_dcdN = 0;
     if (g_hang == HANG_DCD) plat::serialCtlIn(g_sig);
     g_line.ops   = &kLineOps;
     g_line.kind  = cline::Kind::Serial;
-    g_line.flags = isLocal() ? cline::F_LOCAL : 0;
+    g_line.flags = lineFlags();
     snprintf(g_line.name, sizeof(g_line.name), "%s", "Serial");
     bbs.lineReserve(g_node, true, cline::Kind::Serial);
     g_running = true;
@@ -608,6 +753,10 @@ bool start(Bbs& bbs) {
     g_operator = nullptr;
     g_rxBytes = g_txBytes = 0;
     g_backLen = 0;
+    // The port's own too, or a SERIAL SET, which lasts until the next start,
+    // outlived it on a board whose file never named the speed.
+    g_rx = BBS_SERIAL_RX;  g_tx = BBS_SERIAL_TX;
+    g_baud = 115200;  g_bits = 8;  g_parity = 'N';  g_stop = 1;
     g_mode = MODE_BRIDGE;  g_flow = FLOW_NONE;  g_hang = HANG_IDLE;
     g_rts = g_cts = g_sig = -1;
     g_activeHigh = false;
@@ -643,6 +792,8 @@ bool start(Bbs& bbs) {
 void stop() {
     g_operator = nullptr;
     if (g_mode == MODE_CALLER) {
+        if (g_running) keysOff(false);             // nobody would be left to say it
+        g_rxOff = g_rxWant = false;
         // A call on the line ends at the core's next pass, unless start()
         // takes that back first (a restart with the line still on).
         if (g_line.open() && !g_line.drop) g_line.drop = "the serial line was switched off";
