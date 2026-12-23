@@ -82,6 +82,8 @@
 #                              port and data directory, keeps the declared
 #                              order among its tests, and runs on a fast
 #                              clock unless a test in it measures real time.
+#                              With --board, every lane runs that profile's
+#                              build and nothing else does.
 #                              Isolation markers in tools/testclient.py keep
 #                              the tests that need a board to themselves.
 #                 --fast[=N]   run the board on the host's fast clock
@@ -166,6 +168,7 @@ ARGS=""
 CHANGED_RANGE=""
 CHANGED_DRY=no
 JOBS=""
+BOARD=""
 MODE_ARG=""
 FAST=""
 PORT_ARG=""
@@ -185,6 +188,7 @@ while [ $# -gt 0 ]; do
         --changed)          CHANGED_RANGE="$2"; shift 2 ;;
         --changed-dry-run)  CHANGED_RANGE="$2"; CHANGED_DRY=yes; shift 2 ;;
         --board)
+            BOARD="$2"
             case "$2" in
                 s3)    BIN=bbs_host_s3;    export BBS_HOST_BOARD=s3 ;;
                 fncam) BIN=bbs_host_fncam; export BBS_HOST_BOARD=fncam ;;
@@ -232,6 +236,10 @@ if [ -n "$CHANGED_RANGE" ]; then
         exit 2
     fi
     WORDS=$(echo "$SEL" | grep '^GROUPS=' | tail -1 | cut -d= -f2)
+    if [ -z "$WORDS" ]; then
+        echo "harness: tools/changed_groups.py gave no GROUPS= line for '$CHANGED_RANGE'"
+        exit 2
+    fi
     if [ "$WORDS" = "NONE" ]; then
         echo "harness: $CHANGED_RANGE touched nothing a test could see; not running"
         exit 0
@@ -250,7 +258,14 @@ fi
 # lane one ordinary run of this script. The selection (--only, --tests, or
 # the --changed words worked out above) goes with it.
 if [ -n "$JOBS" ]; then
-    exec python3 "$PROJ/tools/parallel.py" --jobs "$JOBS" --tag "$TAG" $MODE_ARG         ${FAST:+--fast=$FAST} $ARGS
+    # What a lane decides for itself cannot be asked for across all of them.
+    # These used to be dropped without a word.
+    if [ "$FRESH" = yes ] || [ -n "$EXT" ] || [ -n "$PORT_ARG" ] || [ "$BUILD" = no ]; then
+        echo "harness: --jobs does not take --fresh, --ext, --port or --no-build (it gives the fresh tests boards of their own, picks the ports and builds)"
+        exit 2
+    fi
+    exec python3 "$PROJ/tools/parallel.py" --jobs "$JOBS" --tag "$TAG" $MODE_ARG \
+        ${BOARD:+--board "$BOARD"} ${FAST:+--fast=$FAST} $ARGS
 fi
 
 DIR=/tmp/bbs-$TAG
@@ -453,12 +468,20 @@ BBS_BACKUP_TEST_OPEN=1 ./"$BIN" "$DATA" "$PORT" > "$LOG" 2>&1 &
 PID=$!
 # Until the board says it is listening, not a fixed second: a quiet machine
 # has it up in a few milliseconds and a loaded one may take longer than one.
-# Ten seconds at most, and then the tests find out for themselves.
-for _ in $(seq 1 100); do
+# Thirty seconds at most.
+for _ in $(seq 1 300); do
     grep -q "listening on" "$LOG" 2>/dev/null && break
     kill -0 $PID 2>/dev/null || break
     sleep 0.1
 done
+# No board of ours, no run. The tests would otherwise call whatever else has
+# the port (another tag's board, when two tags' ports meet) and report on it.
+if ! kill -0 $PID 2>/dev/null || ! grep -q "listening on" "$LOG"; then
+    kill $PID 2>/dev/null || true
+    echo "  FAIL  harness: the board never came up on port $PORT; the end of $LOG:" | tee "$OUT"
+    tail -5 "$LOG"
+    exit 1
+fi
 
 cd "$PROJ"
 set +e
@@ -473,9 +496,16 @@ BBS_DATA="$DATA" timeout "${BBS_HARNESS_TIMEOUT:-14400}" \
     python3 -u tools/testclient.py 127.0.0.1 "$PORT" $ARGS > "$OUT" 2>&1
 RC=$?
 set -e
-kill $PID 2>/dev/null || true
+# A board that is gone by the end crashed under a test, whatever the checks
+# after it made of that.
+if ! kill $PID 2>/dev/null; then
+    echo "  FAIL  harness: the board was gone before the run ended; see $LOG" >> "$OUT"
+fi
 if [ $RC -eq 124 ]; then
-    echo "harness: the run outlasted BBS_HARNESS_TIMEOUT (${BBS_HARNESS_TIMEOUT:-14400} s) and was stopped" >> "$OUT"
+    echo "  FAIL  harness: the run outlasted BBS_HARNESS_TIMEOUT (${BBS_HARNESS_TIMEOUT:-14400} s) and was stopped" >> "$OUT"
+fi
+if ! grep -q '^  TEST  ' "$OUT"; then
+    echo "  FAIL  harness: no test ran" >> "$OUT"
 fi
 
 echo "tag $TAG  port $PORT  directory $DIRPORT  card $CARD${FAST:+  fast $FAST}"
@@ -484,6 +514,8 @@ echo "tag $TAG  port $PORT  directory $DIRPORT  card $CARD${FAST:+  fast $FAST}"
 NPASS=$(grep -c '  PASS' "$OUT" 2>/dev/null) || true
 NFAIL=$(grep -c '  FAIL' "$OUT" 2>/dev/null) || true
 echo "${NPASS:-0} passed, ${NFAIL:-0} failed"
+# The count and the exit status never disagree.
+if [ "${NFAIL:-0}" -gt 0 ] && [ $RC -eq 0 ]; then RC=1; fi
 grep -n 'FAIL' "$OUT" 2>/dev/null || true
 tail -1 "$OUT"
 echo "full output: $OUT"

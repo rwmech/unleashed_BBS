@@ -58,6 +58,8 @@ Usage:        tools/harness.sh --jobs N [--only=... | --changed RANGE |
               python3 tools/parallel.py --jobs N [same options]
                   --no-fast        every lane on the real clock
                   --fast=K         the clock factor for fast lanes (default 4)
+                  --board NAME     every lane on that profile's build, and
+                                   no other profile's lanes
                   --no-extra       leave out the --fresh and profile lanes
                   --solo           one test per lane, NEEDS ignored: how an
                                    order dependency is found (a test that
@@ -131,6 +133,7 @@ class Opts:
         self.extra = True
         self.solo = False
         self.lane_secs = None
+        self.board = ""                   # --board: every lane on this profile
         self.select = []                  # --only= / --tests= passed through
         self.passthru = []                # --test-timeout= and the like
         i = 0
@@ -143,6 +146,11 @@ class Opts:
                 self.jobs = int(a.split("=", 1)[1])
             elif a == "--tag":
                 self.tag = argv[i + 1]
+                i += 1
+            elif a == "--board":
+                self.board = argv[i + 1]
+                if self.board not in PROFILE_BIN:
+                    sys.exit("parallel: no board profile called " + self.board)
                 i += 1
             elif a == "--card":
                 self.modes = ["c"]
@@ -282,7 +290,7 @@ def make_lanes(opts, plan, times):
             fast = 1 if (opts.fast <= 1 or any(t in realtime for t in c)) else opts.fast
             secs = sum(est(t) for t in c)
             if opts.solo or any(t in alone for t in c):
-                lanes.append(Lane(mode, sorted(c, key=key), fast,
+                lanes.append(Lane(mode, sorted(c, key=key), fast, board=opts.board,
                                   why="alone" if any(t in alone for t in c) else "solo"))
                 lanes[-1].est = secs
                 continue
@@ -299,11 +307,13 @@ def make_lanes(opts, plan, times):
                 open_.append([list(c), secs])
         for fast, open_ in buckets.items():
             for tests, secs in open_:
-                lane = Lane(mode, sorted(tests, key=key), fast)
+                lane = Lane(mode, sorted(tests, key=key), fast, board=opts.board)
                 lane.est = secs
                 lanes.append(lane)
 
-    if opts.extra and not opts.solo:
+    # One profile asked for by name is the whole run: no fresh reference
+    # boards and no other profile beside it.
+    if opts.extra and not opts.solo and not opts.board:
         sel = set(selected)
         for t in plan["fresh"]:
             if t in sel:
@@ -460,6 +470,10 @@ def run_lane(lane, opts):
     t0 = time.time()
     env = dict(os.environ)
     env.pop("BBS_CHANGED_DRY", None)
+    # The lane's own --board says which profile it is. One left in the
+    # environment had the reference lanes' SSH tests believe they were on an
+    # S3 and fail there instead of skipping.
+    env.pop("BBS_HOST_BOARD", None)
     env["BBS_LANE"] = lane.tag              # what reap() knows its boards by
     r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, env=env)
     lane.secs = time.time() - t0
@@ -550,7 +564,7 @@ def merge(lanes, opts, plan, merged_path):
                 if t not in timed:
                     c[1] += 1
                     fails.append((label, lane.tag, t, "never finished on its lane (see the lane's host.log)"))
-            if lane.rc not in (0, 1) and not any(f[1] == lane.tag for f in fails):
+            if lane.rc != 0 and not any(f[1] == lane.tag for f in fails):
                 c[1] += 1
                 fails.append((label, lane.tag, "-", "the lane's harness exited %s %s" %
                               (lane.rc, lane.harness_out.strip()[-200:])))
@@ -568,7 +582,7 @@ def main(argv):
     for i, lane in enumerate(sorted(lanes, key=lambda l: (l.mode, -l.est))):
         lane.tag = "%s-%s%d" % (opts.tag, lane.mode if not lane.board else lane.board + lane.mode, i)
 
-    boards = {""} | {l.board for l in lanes}
+    boards = {l.board for l in lanes}
     t_start = time.time()
     print("parallel: %d tests, %d lanes, %d at a time, %s, fast clock %s" %
           (len(plan["selected"]), len(lanes), opts.jobs,
